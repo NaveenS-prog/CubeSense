@@ -705,9 +705,6 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
               <span>On-Screen Touchpads</span>
             </label>
           </div>
-          <p className="timer-hint mt-2">
-            Space: inspect → hold (300ms) → release to start → any key to stop · Esc: cancel
-          </p>
         </div>
       </div>
 
