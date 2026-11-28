@@ -503,12 +503,12 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       : 'stopped';
 
   const statusText = {
-    idle: useInspection ? 'Press space to start inspection · R to re-scramble' : 'Hold space to arm timer · R to re-scramble',
-    inspection: 'Inspection on · Place hands on pads or hold space · Esc to cancel · R to re-scramble',
+    idle: useInspection ? 'Press space to start inspection' : 'Hold space to arm timer',
+    inspection: 'Inspection on · Place hands on pads or hold space · Esc to cancel',
     holding: 'Hold steady… (300ms) · Esc to cancel',
     ready: 'Release to start solving!',
     running: 'Solving · Any key or hands on pads to stop',
-    stopped: 'Solve complete · Press space for next solve · R to re-scramble',
+    stopped: 'Solve complete · Press space for next solve',
   }[timerStatus];
 
   const warningText =
@@ -644,7 +644,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
               className="icon-btn"
               onClick={resetScramble}
               disabled={timerStatus === 'running'}
-              title="New scramble (Press 'R')"
+              title="New scramble"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
