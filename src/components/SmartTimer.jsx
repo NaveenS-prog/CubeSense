@@ -502,14 +502,6 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       ? 'inspection'
       : 'stopped';
 
-  const statusText = {
-    idle: useInspection ? 'Press space to start inspection' : 'Hold space to arm timer',
-    inspection: 'Inspection on · Place hands on pads or hold space · Esc to cancel',
-    holding: 'Hold steady… (300ms) · Esc to cancel',
-    ready: 'Release to start solving!',
-    running: 'Solving · Any key or hands on pads to stop',
-    stopped: 'Solve complete · Press space for next solve',
-  }[timerStatus];
 
   const warningText =
     inspectionElapsed >= 12000
@@ -661,7 +653,6 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
         {/* Center Timer Display */}
         <div className="timer-center">
           <div className={`timer-display-large ${statusClass}`}>{displayLabel()}</div>
-          <div className="timer-status-text">{statusText}</div>
           {warningText && (timerStatus === 'inspection' || timerStatus === 'holding' || timerStatus === 'ready') && (
             <div className="timer-warning text-red-400 font-semibold">{warningText}</div>
           )}
