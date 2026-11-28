@@ -30,6 +30,37 @@ function storageKey(userId) {
   return `cubesense-sessions-${userId || 'guest'}`;
 }
 
+function getDeletedIds(userId) {
+  try {
+    const raw = localStorage.getItem(`cubesense-deleted-${userId || 'guest'}`);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function addDeletedId(userId, idOrKey) {
+  if (!idOrKey) return;
+  try {
+    const set = getDeletedIds(userId);
+    set.add(String(idOrKey));
+    const arr = Array.from(set).slice(-1500);
+    localStorage.setItem(`cubesense-deleted-${userId || 'guest'}`, JSON.stringify(arr));
+  } catch (err) {
+    console.warn('Unable to persist deleted solve ID:', err);
+  }
+}
+
+function isSolveDeleted(userId, solve) {
+  if (!solve) return false;
+  const set = getDeletedIds(userId);
+  const guestSet = getDeletedIds('guest');
+  if (solve.id && (set.has(String(solve.id)) || guestSet.has(String(solve.id)))) return true;
+  if (solve.localId && (set.has(String(solve.localId)) || guestSet.has(String(solve.localId)))) return true;
+  if (solve.solvedAt && solve.finalTime && (set.has(`${solve.solvedAt}-${solve.finalTime}`) || guestSet.has(`${solve.solvedAt}-${solve.finalTime}`))) return true;
+  return false;
+}
+
 function readLocal(userId) {
   try {
     const raw = localStorage.getItem(storageKey(userId));
@@ -73,10 +104,11 @@ function dbRowToRecord(row) {
   };
 }
 
-function mergeSolvesByKey(cloudSolves, localSolves) {
+function mergeSolvesByKey(cloudSolves, localSolves, userId) {
   const byKey = new Map();
 
   [...localSolves, ...cloudSolves].forEach((solve) => {
+    if (!solve || isSolveDeleted(userId, solve)) return;
     const key = solve.id || solve.localId || `${solve.solvedAt}-${solve.finalTime}`;
     const existing = byKey.get(key);
     if (!existing || (solve.id && !existing.id)) {
@@ -132,11 +164,17 @@ export function useTimerSessions(authSession) {
     if (stored?.sessions?.length) {
       const matchingSid = stored.sessions.find((s) => s.id === stored.activeSessionId)?.id;
       const sid = matchingSid || stored.sessions[0].id;
+      const rawSolves = stored.solvesBySession?.[sid] || [];
+      const cleanSolves = rawSolves.filter((s) => !isSolveDeleted(userId, s));
+
       applySessionState(
         stored.sessions,
         sid,
-        stored.solvesBySession?.[sid] || [],
-        stored.solvesBySession || {},
+        cleanSolves,
+        {
+          ...(stored.solvesBySession || {}),
+          [sid]: cleanSolves,
+        },
       );
       return stored;
     }
@@ -180,8 +218,10 @@ export function useTimerSessions(authSession) {
   const uploadMissingLocalSolves = useCallback(async (sessionId, mergedSolves, withSessionId = false) => {
     if (!isSupabaseConfigured || !userId) return mergedSolves;
 
-    const uploaded = await Promise.all(mergedSolves.map(async (solve) => {
-      if (solve.id) return solve;
+    const activeSolves = (mergedSolves || []).filter((s) => !isSolveDeleted(userId, s));
+
+    const uploaded = await Promise.all(activeSolves.map(async (solve) => {
+      if (solve.id && isValidUUID(solve.id)) return solve;
 
       const payload = {
         user_id: userId,
@@ -265,7 +305,7 @@ export function useTimerSessions(authSession) {
         }
 
         const cloudSolves = (allSolves || []).map(dbRowToRecord);
-        const merged = mergeSolvesByKey(cloudSolves, localSolvesForSession);
+        const merged = mergeSolvesByKey(cloudSolves, localSolvesForSession, userId);
         const synced = await uploadMissingLocalSolves(LEGACY_SESSION_ID, merged, false);
         const solvesBySession = { [LEGACY_SESSION_ID]: synced };
 
@@ -323,7 +363,7 @@ export function useTimerSessions(authSession) {
       }
 
       const localForActive = local?.solvesBySession?.[nextActiveId] || localSolvesForSession;
-      const merged = mergeSolvesByKey(cloudSolves || [], localForActive);
+      const merged = mergeSolvesByKey(cloudSolves || [], localForActive, userId);
       const synced = await uploadMissingLocalSolves(nextActiveId, merged, true);
 
       const solvesBySession = {
@@ -377,7 +417,7 @@ export function useTimerSessions(authSession) {
       }
 
       const localForSession = local.solvesBySession?.[sessionId] || [];
-      const merged = mergeSolvesByKey(cloudSolves || [], localForSession);
+      const merged = mergeSolvesByKey(cloudSolves || [], localForSession, userId);
       const synced = await uploadMissingLocalSolves(
         sessionId,
         merged,
@@ -522,29 +562,90 @@ export function useTimerSessions(authSession) {
   }, [activeSessionId, sessions, userId, cloudSessionsEnabled, persistLocal]);
 
   const deleteSolve = useCallback(async (record) => {
-    const key = record.id || record.localId;
+    if (!record) return;
     const currentSid = activeSessionIdRef.current || activeSessionId;
     const curSessions = sessionsRef.current?.length ? sessionsRef.current : sessions;
 
+    // 1. Mark identifiers in persistent tombstone blacklist
+    if (record.id) addDeletedId(userId, record.id);
+    if (record.localId) addDeletedId(userId, record.localId);
+    if (record.solvedAt && record.finalTime) addDeletedId(userId, `${record.solvedAt}-${record.finalTime}`);
+    if (userId) {
+      if (record.id) addDeletedId('guest', record.id);
+      if (record.localId) addDeletedId('guest', record.localId);
+      if (record.solvedAt && record.finalTime) addDeletedId('guest', `${record.solvedAt}-${record.finalTime}`);
+    }
+
+    // 2. Remove from React state and localStorage
     setSolves((prev) => {
-      const next = prev.filter((item) => (item.id || item.localId) !== key);
-      const local = readLocal(userId) || { solvesBySession: {} };
-      persistLocal(curSessions, currentSid, {
-        ...local.solvesBySession,
-        [currentSid]: next,
+      const next = prev.filter((item) => {
+        if (!item) return false;
+        if (record.id && item.id && item.id === record.id) return false;
+        if (record.localId && item.localId && item.localId === record.localId) return false;
+        if (record.solvedAt && record.finalTime && item.solvedAt === record.solvedAt && item.finalTime === record.finalTime) return false;
+        return true;
       });
+
+      const local = readLocal(userId) || { solvesBySession: {} };
+      const updatedSolves = { ...(local.solvesBySession || {}) };
+      if (currentSid) {
+        updatedSolves[currentSid] = next;
+      }
+      if (record.sessionId && record.sessionId !== currentSid && updatedSolves[record.sessionId]) {
+        updatedSolves[record.sessionId] = updatedSolves[record.sessionId].filter((item) => {
+          if (!item) return false;
+          if (record.id && item.id && item.id === record.id) return false;
+          if (record.localId && item.localId && item.localId === record.localId) return false;
+          return true;
+        });
+      }
+
+      persistLocal(curSessions, currentSid, updatedSolves);
       return next;
     });
 
-    if (record.id && isSupabaseConfigured && userId) {
-      const { error } = await supabase
-        .from('solves')
-        .delete()
-        .eq('id', record.id)
-        .eq('user_id', userId);
+    // Also clean from guest storage
+    const guestLocal = readLocal('guest');
+    if (guestLocal?.solvesBySession) {
+      let changed = false;
+      const scrubbed = { ...guestLocal.solvesBySession };
+      for (const sid of Object.keys(scrubbed)) {
+        const filtered = (scrubbed[sid] || []).filter((item) => {
+          if (!item) return false;
+          if (record.id && item.id && item.id === record.id) return false;
+          if (record.localId && item.localId && item.localId === record.localId) return false;
+          if (record.solvedAt && record.finalTime && item.solvedAt === record.solvedAt && item.finalTime === record.finalTime) return false;
+          return true;
+        });
+        if (filtered.length !== scrubbed[sid].length) {
+          scrubbed[sid] = filtered;
+          changed = true;
+        }
+      }
+      if (changed) {
+        writeLocal('guest', { ...guestLocal, solvesBySession: scrubbed });
+      }
+    }
 
-      if (error) {
-        console.warn('Unable to delete solve:', error);
+    // 3. Delete from Supabase
+    if (isSupabaseConfigured && userId) {
+      try {
+        if (record.id && isValidUUID(record.id)) {
+          await supabase
+            .from('solves')
+            .delete()
+            .eq('id', record.id)
+            .eq('user_id', userId);
+        }
+        if (record.solvedAt) {
+          await supabase
+            .from('solves')
+            .delete()
+            .eq('user_id', userId)
+            .eq('solved_at', record.solvedAt);
+        }
+      } catch (err) {
+        console.warn('Unable to delete solve from cloud:', err);
       }
     }
   }, [activeSessionId, sessions, userId, persistLocal]);
@@ -593,6 +694,19 @@ export function useTimerSessions(authSession) {
   const clearCurrentSession = useCallback(async () => {
     const currentSid = activeSessionIdRef.current || activeSessionId;
     const curSessions = sessionsRef.current?.length ? sessionsRef.current : sessions;
+
+    solves.forEach((s) => {
+      if (!s) return;
+      if (s.id) addDeletedId(userId, s.id);
+      if (s.localId) addDeletedId(userId, s.localId);
+      if (s.solvedAt && s.finalTime) addDeletedId(userId, `${s.solvedAt}-${s.finalTime}`);
+      if (userId) {
+        if (s.id) addDeletedId('guest', s.id);
+        if (s.localId) addDeletedId('guest', s.localId);
+        if (s.solvedAt && s.finalTime) addDeletedId('guest', `${s.solvedAt}-${s.finalTime}`);
+      }
+    });
+
     setSolves([]);
     const local = readLocal(userId) || { solvesBySession: {} };
     persistLocal(curSessions, currentSid, {
@@ -601,17 +715,25 @@ export function useTimerSessions(authSession) {
     });
 
     if (isSupabaseConfigured && userId && currentSid) {
-      const { error } = await supabase
-        .from('solves')
-        .delete()
-        .eq('session_id', currentSid)
-        .eq('user_id', userId);
+      try {
+        await supabase
+          .from('solves')
+          .delete()
+          .eq('session_id', currentSid)
+          .eq('user_id', userId);
 
-      if (error) {
-        console.warn('Unable to clear cloud solves:', error);
+        if (currentSid === LEGACY_SESSION_ID) {
+          await supabase
+            .from('solves')
+            .delete()
+            .is('session_id', null)
+            .eq('user_id', userId);
+        }
+      } catch (err) {
+        console.warn('Unable to clear cloud solves:', err);
       }
     }
-  }, [activeSessionId, sessions, userId, persistLocal]);
+  }, [activeSessionId, sessions, solves, userId, persistLocal]);
 
   const renameSession = useCallback(async (newName) => {
     if (!newName?.trim()) return;
