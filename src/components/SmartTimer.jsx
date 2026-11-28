@@ -103,6 +103,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const beginHoldToStartRef = useRef();
   const abortHoldToStartRef = useRef();
   const hardStopRef = useRef();
+  const resetScrambleRef = useRef();
 
   useEffect(() => { timerStatusRef.current = timerStatus; }, [timerStatus]);
   useEffect(() => { scrambleRef.current = scramble; }, [scramble]);
@@ -330,6 +331,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     setPenalty(null);
     setScramble(nextScramble());
   };
+  resetScrambleRef.current = resetScramble;
 
   const hardStop = () => {
     if (timerStatusRef.current === 'idle') return;
@@ -380,12 +382,13 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   useEffect(() => {
     const isTypingTarget = (target) => {
       const tag = target?.tagName?.toLowerCase();
-      return tag === 'input' || tag === 'textarea' || tag === 'select';
+      return tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
     };
 
     const handleKeyDown = (e) => {
       if (e.repeat) return;
       if (isTypingTarget(e.target)) return;
+      if (document.querySelector('.modal-backdrop')) return;
 
       if (e.code === 'Escape') {
         if (timerStatusRef.current !== 'idle') {
@@ -400,6 +403,15 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
         if (e.code === 'Space') ignoreNextSpaceUpRef.current = true;
         stopSolveRef.current?.();
         return;
+      }
+
+      // Re-scramble when pressing 'R' (ignore if holding modifiers like Ctrl+R or Cmd+R)
+      if ((e.key === 'r' || e.key === 'R' || e.code === 'KeyR') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (timerStatusRef.current !== 'holding' && timerStatusRef.current !== 'ready') {
+          e.preventDefault();
+          resetScrambleRef.current?.();
+          return;
+        }
       }
 
       if (e.code !== 'Space') return;
@@ -491,12 +503,12 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       : 'stopped';
 
   const statusText = {
-    idle: useInspection ? 'Press space to start inspection' : 'Hold space to arm timer',
-    inspection: 'Inspection on · Place hands on pads or hold space · Esc to cancel',
+    idle: useInspection ? 'Press space to start inspection · R to re-scramble' : 'Hold space to arm timer · R to re-scramble',
+    inspection: 'Inspection on · Place hands on pads or hold space · Esc to cancel · R to re-scramble',
     holding: 'Hold steady… (300ms) · Esc to cancel',
     ready: 'Release to start solving!',
     running: 'Solving · Any key or hands on pads to stop',
-    stopped: 'Solve complete · Press space for next solve',
+    stopped: 'Solve complete · Press space for next solve · R to re-scramble',
   }[timerStatus];
 
   const warningText =
@@ -632,7 +644,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
               className="icon-btn"
               onClick={resetScramble}
               disabled={timerStatus === 'running'}
-              title="New scramble"
+              title="New scramble (Press 'R')"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
