@@ -102,7 +102,7 @@ function rotatePoint(p, ry, rx) {
 const DEFAULT_ROT_Y = -Math.PI / 4; // -45 deg
 const DEFAULT_ROT_X = Math.asin(Math.tan(Math.PI / 6)); // ~35.26 deg (isometric)
 
-export default function CubeNetVisualizer({
+function CubeNetVisualizer({
   scramble,
   event = '3x3',
   cube: passedCube,
@@ -522,3 +522,5 @@ export default function CubeNetVisualizer({
     </div>
   );
 }
+
+export default React.memo(CubeNetVisualizer);

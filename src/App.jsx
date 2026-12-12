@@ -1,14 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import SmartTimer from './components/SmartTimer';
-import AlgoTrainer from './components/AlgoTrainer';
-import AlgoTeacher from './components/AlgoTeacher';
-import AuthModal from './components/AuthModal';
 import Sidebar from './components/layout/Sidebar';
-import ResetPassword from './components/ResetPassword';
 import ErrorBoundary from './components/ErrorBoundary';
 import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 import { authService } from './lib/authService';
 import { invertAlgorithm } from './utils/cubeSimulator';
+
+const AlgoTrainer = lazy(() => import('./components/AlgoTrainer'));
+const AlgoTeacher = lazy(() => import('./components/AlgoTeacher'));
+const AuthModal = lazy(() => import('./components/AuthModal'));
+const ResetPassword = lazy(() => import('./components/ResetPassword'));
 
 function App() {
   const [activeTab, setActiveTab] = useState('timer'); // 'timer' | 'trainer' | 'teacher'
@@ -19,7 +20,11 @@ function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
   if (window.location.pathname === '/reset-password') {
-    return <ResetPassword />;
+    return (
+      <Suspense fallback={<div className="p-8 text-center text-sm text-[var(--text-secondary)]">Loading...</div>}>
+        <ResetPassword />
+      </Suspense>
+    );
   }
 
   useEffect(() => {
@@ -116,40 +121,48 @@ function App() {
         )}
         {activeTab === 'trainer' && (
           <div className="teacher-page">
-            <AlgoTrainer
-              onSendToMainTimer={(caseObj) => {
-                setPracticeCase({
-                  name: caseObj.name,
-                  category: caseObj.category,
-                  notation: caseObj.notation,
-                  setupScramble: invertAlgorithm(caseObj.notation),
-                });
-                setActiveTab('timer');
-              }}
-            />
+            <Suspense fallback={<div className="p-8 text-center text-sm text-[var(--text-secondary)]">Loading trainer...</div>}>
+              <AlgoTrainer
+                onSendToMainTimer={(caseObj) => {
+                  setPracticeCase({
+                    name: caseObj.name,
+                    category: caseObj.category,
+                    notation: caseObj.notation,
+                    setupScramble: invertAlgorithm(caseObj.notation),
+                  });
+                  setActiveTab('timer');
+                }}
+              />
+            </Suspense>
           </div>
         )}
         {activeTab === 'teacher' && (
           <div className="teacher-page">
-            <AlgoTeacher
-              onStartPractice={(caseObj) => {
-                setPracticeCase(caseObj);
-                setActiveTab('timer');
-              }}
-              onOpenTrainer={() => setActiveTab('trainer')}
-            />
+            <Suspense fallback={<div className="p-8 text-center text-sm text-[var(--text-secondary)]">Loading teacher...</div>}>
+              <AlgoTeacher
+                onStartPractice={(caseObj) => {
+                  setPracticeCase(caseObj);
+                  setActiveTab('timer');
+                }}
+                onOpenTrainer={() => setActiveTab('trainer')}
+              />
+            </Suspense>
           </div>
         )}
       </div>
 
       {/* Cloud Authentication Modal (Google OAuth & Email/Password) */}
-      <AuthModal
-        isOpen={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        session={session}
-        profile={profile}
-        onProfileSaved={setProfile}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={authModalOpen}
+            onClose={() => setAuthModalOpen(false)}
+            session={session}
+            profile={profile}
+            onProfileSaved={setProfile}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

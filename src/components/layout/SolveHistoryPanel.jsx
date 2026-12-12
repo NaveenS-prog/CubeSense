@@ -179,4 +179,4 @@ function SolveHistoryPanel({ solves = [], onDelete, onApplyPenalty, onLoadScramb
   );
 }
 
-export default SolveHistoryPanel;
+export default React.memo(SolveHistoryPanel);

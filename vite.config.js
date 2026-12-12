@@ -8,5 +8,15 @@ export default defineConfig({
     commonjsOptions: {
       transformMixedEsModules: true,
     },
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          supabase: ['@supabase/supabase-js'],
+          lucide: ['lucide-react'],
+          scrambow: ['scrambow'],
+        },
+      },
+    },
   },
 })

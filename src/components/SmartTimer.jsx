@@ -15,7 +15,7 @@ import {
   Pencil,
   Trash2,
 } from 'lucide-react';
-import { generateScramble, CUBE_EVENTS } from '../utils/scramble';
+import { generateScramble, getQueuedScramble, warmScrambleQueue, CUBE_EVENTS } from '../utils/scramble';
 import { formatTime, computeStats } from '../utils/timerStats';
 import {
   playWarning8s,
@@ -84,6 +84,8 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const solveStartRef = useRef(0);
   const holdTimeoutRef = useRef(null);
   const rafRef = useRef(null);
+  const timerDigitsRef = useRef(null);
+  const lastInspectionTextRef = useRef('');
   const scrambleRef = useRef(scramble);
   const inspectionPenaltyRef = useRef(inspectionPenalty);
   const touchpadsDownRef = useRef(false);
@@ -119,6 +121,11 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   useEffect(() => {
     lastPbRef.current = currentStats.pb;
   }, [currentStats.pb]);
+
+  // Warm scramble queue on mount
+  useEffect(() => {
+    warmScrambleQueue(selectedEventRef.current);
+  }, []);
 
   // Practice mode updates
   useEffect(() => {
@@ -175,7 +182,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     if (practiceCase) {
       return practiceCase.setupScramble;
     }
-    return generateScramble(event);
+    return getQueuedScramble(event);
   }, [selectedEvent, practiceCase]);
 
   // 1. Start Inspection (or direct hold if inspection disabled)
@@ -193,6 +200,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     inspectionStartRef.current = startedAt;
     warned8sRef.current = false;
     warned12sRef.current = false;
+    lastInspectionTextRef.current = '15';
     setPenalty(null);
     setInspectionElapsed(0);
     setInspectionRemaining(INSPECTION_LIMIT_MS);
@@ -202,21 +210,38 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     const tickInspection = () => {
       const elapsed = performance.now() - inspectionStartRef.current;
       const remaining = Math.max(0, INSPECTION_LIMIT_MS - elapsed);
-      setInspectionElapsed(elapsed);
-      setInspectionRemaining(remaining);
 
-      // WCA Sound Cues
+      const nextText =
+        elapsed >= INSPECTION_DNF_MS
+          ? 'DNF'
+          : elapsed >= INSPECTION_LIMIT_MS
+          ? '+2'
+          : `${Math.ceil(remaining / 1000)}`;
+
+      if (timerDigitsRef.current && nextText !== lastInspectionTextRef.current) {
+        lastInspectionTextRef.current = nextText;
+        timerDigitsRef.current.textContent = nextText;
+      }
+
+      // WCA Sound Cues & threshold state updates
       if (elapsed >= 8000 && !warned8sRef.current) {
         warned8sRef.current = true;
+        setInspectionElapsed(elapsed);
         playWarning8s();
       }
       if (elapsed >= 12000 && !warned12sRef.current) {
         warned12sRef.current = true;
+        setInspectionElapsed(elapsed);
         playWarning12s();
+      }
+      if (elapsed >= INSPECTION_LIMIT_MS && inspectionPenaltyRef.current !== '+2') {
+        setInspectionRemaining(0);
+        setPenalty('+2');
       }
 
       if (elapsed >= INSPECTION_DNF_MS) {
         stopAnimation();
+        setInspectionRemaining(0);
         setPenalty('DNF');
         setStatus('stopped');
         playStopSound();
@@ -229,6 +254,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
           scramble: scrambleRef.current,
         });
         setScramble(nextScramble());
+        warmScrambleQueue(selectedEventRef.current);
         return;
       }
 
@@ -244,6 +270,12 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     const status = timerStatusRef.current;
     if (status !== 'inspection' && status !== 'idle' && status !== 'stopped') return;
 
+    if (useInspection && inspectionStartRef.current > 0) {
+      const elapsed = performance.now() - inspectionStartRef.current;
+      setInspectionElapsed(elapsed);
+      setInspectionRemaining(Math.max(0, INSPECTION_LIMIT_MS - elapsed));
+    }
+
     clearHoldTimeout();
     setStatus('holding');
 
@@ -251,6 +283,8 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       if (timerStatusRef.current === 'holding') {
         if (useInspection && inspectionStartRef.current > 0) {
           const elapsed = performance.now() - inspectionStartRef.current;
+          setInspectionElapsed(elapsed);
+          setInspectionRemaining(Math.max(0, INSPECTION_LIMIT_MS - elapsed));
           setPenalty(elapsed > INSPECTION_LIMIT_MS ? '+2' : null);
         }
         setStatus('ready');
@@ -263,6 +297,11 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const abortHoldToStart = () => {
     clearHoldTimeout();
     if (timerStatusRef.current === 'holding') {
+      if (useInspection && inspectionStartRef.current > 0) {
+        const elapsed = performance.now() - inspectionStartRef.current;
+        setInspectionElapsed(elapsed);
+        setInspectionRemaining(Math.max(0, INSPECTION_LIMIT_MS - elapsed));
+      }
       setStatus(useInspection && inspectionStartRef.current > 0 ? 'inspection' : 'idle');
     }
   };
@@ -285,7 +324,10 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     playStartSound();
 
     const tickSolve = () => {
-      setDisplayTime(performance.now() - solveStartRef.current);
+      const elapsed = performance.now() - solveStartRef.current;
+      if (timerDigitsRef.current) {
+        timerDigitsRef.current.textContent = formatTime(elapsed);
+      }
       rafRef.current = requestAnimationFrame(tickSolve);
     };
 
@@ -319,6 +361,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
         scramble: scrambleRef.current,
       });
       setScramble(nextScramble());
+      warmScrambleQueue(selectedEventRef.current);
     } catch (err) {
       console.error('Error in stopSolve:', err);
       setStatus('stopped');
@@ -364,7 +407,8 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const handleEventChange = (e) => {
     const ev = e.target.value;
     setSelectedEvent(ev);
-    setScramble(generateScramble(ev));
+    setScramble(getQueuedScramble(ev));
+    warmScrambleQueue(ev);
   };
 
   const toggleSound = () => {
@@ -515,6 +559,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   // Display time formatting
   const displayLabel = () => {
     if (timerStatus === 'inspection' || timerStatus === 'holding' || timerStatus === 'ready') {
+      if (inspectionPenalty === '+2') return '+2';
       return `${Math.ceil(inspectionRemaining / 1000)}`;
     }
     if (timerStatus === 'stopped' && solves?.[0]?.penalty === 'DNF') return 'DNF';
@@ -741,7 +786,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
 
         {/* Center Timer Display */}
         <div className="timer-center">
-          <div className={`timer-display-large ${statusClass}`}>{displayLabel()}</div>
+          <div ref={timerDigitsRef} className={`timer-display-large timer-digits ${statusClass}`}>{displayLabel()}</div>
           {warningText && (timerStatus === 'inspection' || timerStatus === 'holding' || timerStatus === 'ready') && (
             <div className="timer-warning text-red-400 font-semibold">{warningText}</div>
           )}

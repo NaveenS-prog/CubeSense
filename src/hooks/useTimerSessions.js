@@ -393,6 +393,9 @@ export function useTimerSessions(authSession) {
     if (!isSupabaseConfigured || !userId) return mergedSolves;
 
     const activeSolves = (mergedSolves || []).filter((s) => !isSolveDeleted(userId, s));
+    if (activeSolves.every((s) => s.id && isValidUUID(s.id))) {
+      return activeSolves;
+    }
 
     const uploaded = await Promise.all(activeSolves.map(async (solve) => {
       if (solve.id && isValidUUID(solve.id)) return solve;
@@ -436,15 +439,14 @@ export function useTimerSessions(authSession) {
     let isMounted = true;
 
     const load = async () => {
-      setLoading(true);
+      const localState = loadFromLocal();
+      if (isMounted) setLoading(false);
 
       if (!isSupabaseConfigured || !userId) {
-        loadFromLocal();
-        if (isMounted) setLoading(false);
         return;
       }
 
-      const local = readLocal(userId);
+      const local = readLocal(userId) || localState;
       const localSolvesForSession = local?.solvesBySession?.[local?.activeSessionId] || [];
 
       const { data: sessionRows, error: sessionError } = await supabase
@@ -530,33 +532,36 @@ export function useTimerSessions(authSession) {
       const dedupedLocalSolvesBySession = deduped.solvesBySession;
 
       if (deduped.duplicates.length) {
-        for (const { primary, dup } of deduped.duplicates) {
-          if (isValidUUID(dup.id) && isValidUUID(primary.id)) {
-            try {
-              await supabase
-                .from('solves')
-                .update({ session_id: primary.id })
-                .eq('session_id', dup.id)
-                .eq('user_id', userId);
-              await supabase
-                .from('timing_sessions')
-                .delete()
-                .eq('id', dup.id)
-                .eq('user_id', userId);
-            } catch (err) {
-              console.warn('Unable to deduplicate cloud session:', err);
-            }
-          }
-        }
+        await Promise.all(
+          deduped.duplicates
+            .filter(({ primary, dup }) => isValidUUID(dup.id) && isValidUUID(primary.id))
+            .map(async ({ primary, dup }) => {
+              try {
+                await supabase
+                  .from('solves')
+                  .update({ session_id: primary.id })
+                  .eq('session_id', dup.id)
+                  .eq('user_id', userId);
+                await supabase
+                  .from('timing_sessions')
+                  .delete()
+                  .eq('id', dup.id)
+                  .eq('user_id', userId);
+              } catch (err) {
+                console.warn('Unable to deduplicate cloud session:', err);
+              }
+            }),
+        );
       }
 
       if (!nextActiveId || !nextSessions.some((s) => s.id === nextActiveId)) {
         nextActiveId = nextSessions[0].id;
       }
 
-      await backfillLegacySolves(nextActiveId);
-
-      const { data: cloudSolves, error: solveError } = await fetchCloudSolves(nextActiveId, true);
+      const [, { data: cloudSolves, error: solveError }] = await Promise.all([
+        backfillLegacySolves(nextActiveId),
+        fetchCloudSolves(nextActiveId, true),
+      ]);
 
       if (solveError) {
         console.warn('Unable to load solves:', solveError);
@@ -597,49 +602,39 @@ export function useTimerSessions(authSession) {
     const local = readLocal(userId) || { solvesBySession: {} };
     const rawLocalSolves = local.solvesBySession?.[sessionId] || [];
     const cleanLocalSolves = rawLocalSolves.filter((s) => !isSolveDeleted(userId, s));
+    const optimisticSolvesBySession = { ...local.solvesBySession, [sessionId]: cleanLocalSolves };
 
-    if (cleanLocalSolves.length !== rawLocalSolves.length) {
-      local.solvesBySession = { ...local.solvesBySession, [sessionId]: cleanLocalSolves };
-      writeLocal(userId, local);
-    }
+    // Apply cached local solves immediately before cloud reconciliation
+    applySessionState(sessions, sessionId, cleanLocalSolves, optimisticSolvesBySession);
 
-    if (local.solvesBySession?.[sessionId] && !isSupabaseConfigured) {
-      applySessionState(sessions, sessionId, cleanLocalSolves, local.solvesBySession);
+    if (!isSupabaseConfigured || !userId) {
       return;
     }
 
-    if (isSupabaseConfigured && userId) {
-      if (cloudSessionsEnabled && sessionId !== LEGACY_SESSION_ID) {
-        await backfillLegacySolves(sessionId);
-      }
-
-      const { data: cloudSolves, error } = await fetchCloudSolves(
+    const [, { data: cloudSolves, error }] = await Promise.all([
+      cloudSessionsEnabled && sessionId !== LEGACY_SESSION_ID
+        ? backfillLegacySolves(sessionId)
+        : Promise.resolve(),
+      fetchCloudSolves(
         sessionId === LEGACY_SESSION_ID ? null : sessionId,
         false,
-      );
+      ),
+    ]);
 
-      if (error) {
-        console.warn('Unable to load session solves:', error);
-        return;
-      }
-
-      const merged = mergeSolvesByKey(cloudSolves || [], cleanLocalSolves, userId);
-      const synced = await uploadMissingLocalSolves(
-        sessionId,
-        merged,
-        cloudSessionsEnabled && sessionId !== LEGACY_SESSION_ID,
-      );
-      const solvesBySession = { ...local.solvesBySession, [sessionId]: synced };
-      applySessionState(sessions, sessionId, synced, solvesBySession);
+    if (error) {
+      console.warn('Unable to load session solves:', error);
       return;
     }
 
-    applySessionState(
-      sessions,
+    const merged = mergeSolvesByKey(cloudSolves || [], cleanLocalSolves, userId);
+    const synced = await uploadMissingLocalSolves(
       sessionId,
-      cleanLocalSolves,
-      { ...local.solvesBySession, [sessionId]: cleanLocalSolves },
+      merged,
+      cloudSessionsEnabled && sessionId !== LEGACY_SESSION_ID,
     );
+    const solvesBySession = { ...optimisticSolvesBySession, [sessionId]: synced };
+    if (activeSessionIdRef.current && activeSessionIdRef.current !== sessionId) return;
+    applySessionState(sessions, sessionId, synced, solvesBySession);
   }, [
     activeSessionId,
     sessions,
@@ -783,32 +778,48 @@ export function useTimerSessions(authSession) {
     // 3. Update React active session solves state immediately
     setSolves((prev) => prev.filter((item) => !isSolveDeleted(userId, item) && !isSameSolve(item, record)));
 
-    // 4. Delete from Supabase cloud
+    // 4. Delete from Supabase cloud in parallel
     if (isSupabaseConfigured && userId) {
       try {
+        const deleteOps = [];
         if (record.id && isValidUUID(record.id)) {
-          const { error } = await supabase
-            .from('solves')
-            .delete()
-            .eq('id', record.id)
-            .eq('user_id', userId);
-          if (error) console.warn('Supabase delete by id failed:', error);
+          deleteOps.push(
+            supabase
+              .from('solves')
+              .delete()
+              .eq('id', record.id)
+              .eq('user_id', userId)
+              .then(({ error }) => {
+                if (error) console.warn('Supabase delete by id failed:', error);
+              }),
+          );
         }
         if (record.scramble) {
-          const { error } = await supabase
-            .from('solves')
-            .delete()
-            .eq('user_id', userId)
-            .eq('scramble', record.scramble);
-          if (error) console.warn('Supabase delete by scramble failed:', error);
+          deleteOps.push(
+            supabase
+              .from('solves')
+              .delete()
+              .eq('user_id', userId)
+              .eq('scramble', record.scramble)
+              .then(({ error }) => {
+                if (error) console.warn('Supabase delete by scramble failed:', error);
+              }),
+          );
         }
         if (record.solvedAt) {
-          const { error } = await supabase
-            .from('solves')
-            .delete()
-            .eq('user_id', userId)
-            .eq('solved_at', record.solvedAt);
-          if (error) console.warn('Supabase delete by timestamp failed:', error);
+          deleteOps.push(
+            supabase
+              .from('solves')
+              .delete()
+              .eq('user_id', userId)
+              .eq('solved_at', record.solvedAt)
+              .then(({ error }) => {
+                if (error) console.warn('Supabase delete by timestamp failed:', error);
+              }),
+          );
+        }
+        if (deleteOps.length) {
+          await Promise.all(deleteOps);
         }
       } catch (err) {
         console.warn('Unable to delete solve from cloud:', err);

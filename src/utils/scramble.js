@@ -274,6 +274,58 @@ export function generateScramble(eventOrLength = '3x3', customLength) {
   }
 }
 
+const QUEUE_TARGET_SIZE = 2;
+const scrambleQueues = new Map();
+const pendingRefills = new Set();
+
+function normalizeQueueEvent(eventId = '3x3') {
+  return String(eventId || '3x3').toLowerCase().trim();
+}
+
+function scheduleIdle(fn) {
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(fn, { timeout: 250 });
+  } else {
+    setTimeout(fn, 0);
+  }
+}
+
+export function warmScrambleQueue(eventId = '3x3') {
+  const key = normalizeQueueEvent(eventId);
+  let queue = scrambleQueues.get(key);
+  if (!queue) {
+    queue = [];
+    scrambleQueues.set(key, queue);
+  }
+  if (queue.length >= QUEUE_TARGET_SIZE || pendingRefills.has(key)) {
+    return;
+  }
+
+  pendingRefills.add(key);
+  scheduleIdle(() => {
+    pendingRefills.delete(key);
+    let q = scrambleQueues.get(key);
+    if (!q) {
+      q = [];
+      scrambleQueues.set(key, q);
+    }
+    if (q.length < QUEUE_TARGET_SIZE) {
+      q.push(generateScramble(key));
+      if (q.length < QUEUE_TARGET_SIZE) {
+        warmScrambleQueue(key);
+      }
+    }
+  });
+}
+
+export function getQueuedScramble(eventId = '3x3') {
+  const key = normalizeQueueEvent(eventId);
+  const queue = scrambleQueues.get(key);
+  const scramble = queue && queue.length > 0 ? queue.shift() : generateScramble(key);
+  warmScrambleQueue(key);
+  return scramble;
+}
+
 export const CUBE_EVENTS = [
   { id: '3x3', name: '3x3x3' },
   { id: '2x2', name: '2x2x2' },
@@ -289,6 +341,8 @@ export const CUBE_EVENTS = [
 
 export default {
   generateScramble,
+  getQueuedScramble,
+  warmScrambleQueue,
   generate3x3Scramble,
   generate2x2Scramble,
   generate4x4Scramble,
