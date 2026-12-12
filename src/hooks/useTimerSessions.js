@@ -247,6 +247,43 @@ function mergeSolvesByKey(cloudSolves, localSolves, userId) {
   );
 }
 
+function deduplicateSessions(sessionsList, solvesBySession = {}, activeId = null, userId = null) {
+  const byName = new Map();
+  const dedupedSessions = [];
+  const duplicates = [];
+  const nextSolvesBySession = { ...solvesBySession };
+  let nextActiveId = activeId;
+
+  for (const session of sessionsList || []) {
+    if (!session) continue;
+    const key = (session.name || '').trim();
+    const existing = byName.get(key);
+    if (!existing) {
+      byName.set(key, session);
+      dedupedSessions.push(session);
+    } else {
+      duplicates.push({ primary: existing, dup: session });
+      const merged = mergeSolvesByKey(
+        nextSolvesBySession[session.id] || [],
+        nextSolvesBySession[existing.id] || [],
+        userId,
+      );
+      nextSolvesBySession[existing.id] = merged;
+      delete nextSolvesBySession[session.id];
+      if (nextActiveId === session.id) {
+        nextActiveId = existing.id;
+      }
+    }
+  }
+
+  return {
+    sessions: dedupedSessions,
+    solvesBySession: nextSolvesBySession,
+    activeId: nextActiveId,
+    duplicates,
+  };
+}
+
 export function useTimerSessions(authSession) {
   const userId = authSession?.user?.id;
   const [sessions, setSessions] = useState([]);
@@ -297,15 +334,23 @@ export function useTimerSessions(authSession) {
           (s) => !isSolveDeleted(userId, s)
         );
       }
-      const cleanSolves = cleanSolvesBySession[sid] || [];
+
+      const deduped = deduplicateSessions(stored.sessions, cleanSolvesBySession, sid, userId);
+      const nextSid = deduped.activeId || deduped.sessions[0]?.id || sid;
+      const cleanSolves = deduped.solvesBySession[nextSid] || [];
 
       applySessionState(
-        stored.sessions,
-        sid,
+        deduped.sessions,
+        nextSid,
         cleanSolves,
-        cleanSolvesBySession,
+        deduped.solvesBySession,
       );
-      return { ...stored, solvesBySession: cleanSolvesBySession };
+      return {
+        ...stored,
+        activeSessionId: nextSid,
+        sessions: deduped.sessions,
+        solvesBySession: deduped.solvesBySession,
+      };
     }
 
     const initial = createSessionMeta('New Session');
@@ -479,6 +524,32 @@ export function useTimerSessions(authSession) {
         nextActiveId = inserted.id;
       }
 
+      const deduped = deduplicateSessions(nextSessions, local?.solvesBySession || {}, nextActiveId, userId);
+      nextSessions = deduped.sessions;
+      nextActiveId = deduped.activeId;
+      const dedupedLocalSolvesBySession = deduped.solvesBySession;
+
+      if (deduped.duplicates.length) {
+        for (const { primary, dup } of deduped.duplicates) {
+          if (isValidUUID(dup.id) && isValidUUID(primary.id)) {
+            try {
+              await supabase
+                .from('solves')
+                .update({ session_id: primary.id })
+                .eq('session_id', dup.id)
+                .eq('user_id', userId);
+              await supabase
+                .from('timing_sessions')
+                .delete()
+                .eq('id', dup.id)
+                .eq('user_id', userId);
+            } catch (err) {
+              console.warn('Unable to deduplicate cloud session:', err);
+            }
+          }
+        }
+      }
+
       if (!nextActiveId || !nextSessions.some((s) => s.id === nextActiveId)) {
         nextActiveId = nextSessions[0].id;
       }
@@ -491,12 +562,12 @@ export function useTimerSessions(authSession) {
         console.warn('Unable to load solves:', solveError);
       }
 
-      const localForActive = local?.solvesBySession?.[nextActiveId] || localSolvesForSession;
+      const localForActive = dedupedLocalSolvesBySession[nextActiveId] || localSolvesForSession;
       const merged = mergeSolvesByKey(cloudSolves || [], localForActive, userId);
       const synced = await uploadMissingLocalSolves(nextActiveId, merged, true);
 
       const solvesBySession = {
-        ...(local?.solvesBySession || {}),
+        ...dedupedLocalSolvesBySession,
         [nextActiveId]: synced,
       };
 
@@ -581,7 +652,11 @@ export function useTimerSessions(authSession) {
   ]);
 
   const createSession = useCallback(async () => {
-    const name = `Session ${sessions.length + 1}`;
+    let n = sessions.length + 1;
+    while (sessions.some((s) => (s.name || '').trim() === `Session ${n}`)) {
+      n += 1;
+    }
+    const name = `Session ${n}`;
     const meta = createSessionMeta(name);
     const nextSessions = [...sessions, meta];
 
