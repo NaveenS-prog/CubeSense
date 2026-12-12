@@ -296,8 +296,10 @@ export function useTimerSessions(authSession) {
   useEffect(() => { activeSessionIdRef.current = activeSessionId; }, [activeSessionId]);
   const sessionsRef = useRef(sessions);
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
+  const solvesBySessionRef = useRef({});
 
   const persistLocal = useCallback((nextSessions, nextActiveId, nextSolvesBySession) => {
+    solvesBySessionRef.current = nextSolvesBySession || {};
     writeLocal(userId, {
       activeSessionId: nextActiveId,
       sessions: nextSessions,
@@ -558,26 +560,43 @@ export function useTimerSessions(authSession) {
         nextActiveId = nextSessions[0].id;
       }
 
-      const [, { data: cloudSolves, error: solveError }] = await Promise.all([
+      const [, { data: allCloudRows, error: solveError }] = await Promise.all([
         backfillLegacySolves(nextActiveId),
-        fetchCloudSolves(nextActiveId, true),
+        supabase
+          .from('solves')
+          .select('id, type, raw_time_ms, final_time_ms, penalty, scramble, solved_at, session_id')
+          .eq('user_id', userId)
+          .order('solved_at', { ascending: false }),
       ]);
 
       if (solveError) {
         console.warn('Unable to load solves:', solveError);
       }
 
-      const localForActive = dedupedLocalSolvesBySession[nextActiveId] || localSolvesForSession;
-      const merged = mergeSolvesByKey(cloudSolves || [], localForActive, userId);
-      const synced = await uploadMissingLocalSolves(nextActiveId, merged, true);
+      const cloudBySession = {};
+      for (const row of allCloudRows || []) {
+        const rec = dbRowToRecord(row);
+        if (!rec) continue;
+        const sid = rec.sessionId || nextActiveId;
+        if (!cloudBySession[sid]) cloudBySession[sid] = [];
+        cloudBySession[sid].push(rec);
+      }
 
-      const solvesBySession = {
-        ...dedupedLocalSolvesBySession,
-        [nextActiveId]: synced,
-      };
+      const solvesBySession = { ...dedupedLocalSolvesBySession };
+      await Promise.all(
+        nextSessions.map(async (s) => {
+          const localForSid = dedupedLocalSolvesBySession[s.id] || [];
+          const cloudForSid = cloudBySession[s.id] || [];
+          const merged = mergeSolvesByKey(cloudForSid, localForSid, userId);
+          const synced = await uploadMissingLocalSolves(s.id, merged, s.id !== LEGACY_SESSION_ID);
+          solvesBySession[s.id] = synced;
+        }),
+      );
+
+      const activeSolves = solvesBySession[nextActiveId] || [];
 
       if (isMounted) {
-        applySessionState(nextSessions, nextActiveId, synced, solvesBySession);
+        applySessionState(nextSessions, nextActiveId, activeSolves, solvesBySession);
         setLoading(false);
       }
     };
@@ -599,27 +618,26 @@ export function useTimerSessions(authSession) {
   const switchSession = useCallback(async (sessionId) => {
     if (sessionId === activeSessionId) return;
 
-    const local = readLocal(userId) || { solvesBySession: {} };
-    const rawLocalSolves = local.solvesBySession?.[sessionId] || [];
-    const cleanLocalSolves = rawLocalSolves.filter((s) => !isSolveDeleted(userId, s));
-    const optimisticSolvesBySession = { ...local.solvesBySession, [sessionId]: cleanLocalSolves };
+    const cached = solvesBySessionRef.current?.[sessionId]
+      ?? readLocal(userId)?.solvesBySession?.[sessionId]
+      ?? [];
+    const cleanLocalSolves = cached.filter((s) => !isSolveDeleted(userId, s));
+    const optimisticSolvesBySession = {
+      ...(solvesBySessionRef.current || {}),
+      [sessionId]: cleanLocalSolves,
+    };
 
-    // Apply cached local solves immediately before cloud reconciliation
+    // Apply cached solves synchronously for 0ms instant switch
     applySessionState(sessions, sessionId, cleanLocalSolves, optimisticSolvesBySession);
 
     if (!isSupabaseConfigured || !userId) {
       return;
     }
 
-    const [, { data: cloudSolves, error }] = await Promise.all([
-      cloudSessionsEnabled && sessionId !== LEGACY_SESSION_ID
-        ? backfillLegacySolves(sessionId)
-        : Promise.resolve(),
-      fetchCloudSolves(
-        sessionId === LEGACY_SESSION_ID ? null : sessionId,
-        false,
-      ),
-    ]);
+    const { data: cloudSolves, error } = await fetchCloudSolves(
+      sessionId === LEGACY_SESSION_ID ? null : sessionId,
+      false,
+    );
 
     if (error) {
       console.warn('Unable to load session solves:', error);
@@ -632,9 +650,24 @@ export function useTimerSessions(authSession) {
       merged,
       cloudSessionsEnabled && sessionId !== LEGACY_SESSION_ID,
     );
-    const solvesBySession = { ...optimisticSolvesBySession, [sessionId]: synced };
+
     if (activeSessionIdRef.current && activeSessionIdRef.current !== sessionId) return;
-    applySessionState(sessions, sessionId, synced, solvesBySession);
+
+    const hasDiff =
+      synced.length !== cleanLocalSolves.length ||
+      synced.some(
+        (s, i) =>
+          (s.id || s.localId) !== (cleanLocalSolves[i]?.id || cleanLocalSolves[i]?.localId) ||
+          s.penalty !== cleanLocalSolves[i]?.penalty,
+      );
+
+    if (hasDiff) {
+      const solvesBySession = {
+        ...(solvesBySessionRef.current || optimisticSolvesBySession),
+        [sessionId]: synced,
+      };
+      applySessionState(sessions, sessionId, synced, solvesBySession);
+    }
   }, [
     activeSessionId,
     sessions,
@@ -642,7 +675,6 @@ export function useTimerSessions(authSession) {
     cloudSessionsEnabled,
     applySessionState,
     fetchCloudSolves,
-    backfillLegacySolves,
     uploadMissingLocalSolves,
   ]);
 
@@ -772,8 +804,15 @@ export function useTimerSessions(authSession) {
     // 1. Mark identifiers in persistent tombstone blacklist across global and user scopes
     markSolveDeleted(userId, record);
 
-    // 2. Synchronously scrub all localStorage keys and sessions
+    // 2. Synchronously scrub all localStorage keys, in-memory ref, and sessions
     scrubAllLocalStorage(userId, record);
+    const nextRefMap = {};
+    for (const sid of Object.keys(solvesBySessionRef.current || {})) {
+      nextRefMap[sid] = (solvesBySessionRef.current[sid] || []).filter(
+        (item) => item && !isSolveDeleted(userId, item) && !isSameSolve(item, record),
+      );
+    }
+    solvesBySessionRef.current = nextRefMap;
 
     // 3. Update React active session solves state immediately
     setSolves((prev) => prev.filter((item) => !isSolveDeleted(userId, item) && !isSameSolve(item, record)));
