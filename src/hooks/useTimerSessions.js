@@ -843,7 +843,7 @@ export function useTimerSessions(authSession) {
       return next;
     });
 
-    if (isSupabaseConfigured && userId && cloudSessionsEnabled && currentSid) {
+    if (isSupabaseConfigured && userId && cloudSessionsEnabled && currentSid && currentSid !== LEGACY_SESSION_ID && isValidUUID(currentSid)) {
       await supabase
         .from('timing_sessions')
         .update({ name: trimmed })
@@ -851,6 +851,78 @@ export function useTimerSessions(authSession) {
         .eq('user_id', userId);
     }
   }, [activeSessionId, userId, cloudSessionsEnabled, persistLocal]);
+
+  const deleteSession = useCallback(async (targetSessionId) => {
+    const curSessions = sessionsRef.current?.length ? sessionsRef.current : sessions;
+    const targetSid = targetSessionId || activeSessionIdRef.current || activeSessionId;
+    if (!targetSid) return;
+
+    const local = readLocal(userId) || { solvesBySession: {} };
+    const targetSolves = [
+      ...(targetSid === (activeSessionIdRef.current || activeSessionId) ? solves : []),
+      ...(local.solvesBySession?.[targetSid] || []),
+    ];
+
+    // Tombstone all solves in the deleted session to prevent reload resurrection
+    targetSolves.forEach((s) => {
+      if (s) markSolveDeleted(userId, s);
+    });
+
+    const nextSolvesBySession = { ...(local.solvesBySession || {}) };
+    delete nextSolvesBySession[targetSid];
+
+    let nextSessions = curSessions.filter((s) => s.id !== targetSid);
+    let nextActiveId = nextSessions[0]?.id || null;
+
+    // Ensure at least one session always exists
+    if (!nextSessions.length) {
+      const fallback = createSessionMeta('New Session');
+      nextSessions = [fallback];
+      nextActiveId = fallback.id;
+      nextSolvesBySession[fallback.id] = [];
+
+      if (isSupabaseConfigured && userId && cloudSessionsEnabled) {
+        await supabase
+          .from('timing_sessions')
+          .insert({ id: fallback.id, user_id: userId, name: fallback.name });
+      }
+    }
+
+    const nextSolves = (nextSolvesBySession[nextActiveId] || []).filter(
+      (s) => !isSolveDeleted(userId, s),
+    );
+    applySessionState(nextSessions, nextActiveId, nextSolves, nextSolvesBySession);
+
+    // Clean guest storage copy if signed in
+    if (userId) {
+      const guestLocal = readLocal('guest');
+      if (guestLocal?.solvesBySession?.[targetSid]) {
+        const nextGuestSolves = { ...guestLocal.solvesBySession };
+        delete nextGuestSolves[targetSid];
+        writeLocal('guest', { ...guestLocal, solvesBySession: nextGuestSolves });
+      }
+    }
+
+    // Delete from Supabase cloud
+    if (isSupabaseConfigured && userId) {
+      try {
+        if (targetSid === LEGACY_SESSION_ID) {
+          await supabase.from('solves').delete().is('session_id', null).eq('user_id', userId);
+        } else {
+          await supabase.from('solves').delete().eq('session_id', targetSid).eq('user_id', userId);
+          if (cloudSessionsEnabled && isValidUUID(targetSid)) {
+            await supabase
+              .from('timing_sessions')
+              .delete()
+              .eq('id', targetSid)
+              .eq('user_id', userId);
+          }
+        }
+      } catch (err) {
+        console.warn('Unable to delete cloud session:', err);
+      }
+    }
+  }, [activeSessionId, sessions, solves, userId, cloudSessionsEnabled, applySessionState]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) || null,
@@ -870,5 +942,6 @@ export function useTimerSessions(authSession) {
     updatePenalty,
     clearCurrentSession,
     renameSession,
+    deleteSession,
   };
 }

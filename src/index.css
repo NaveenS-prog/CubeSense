@@ -240,6 +240,15 @@ body {
   min-width: 120px;
 }
 
+.session-rename-input {
+  min-width: 140px;
+  cursor: text;
+}
+
+.session-rename-input:focus {
+  border-color: var(--border-focus);
+}
+
 .toolbar-btn {
   background: var(--accent-action);
   color: var(--accent-action-fg);
@@ -281,6 +290,11 @@ body {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
   border-color: var(--border-base);
+}
+
+.icon-btn.danger:hover {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.35);
 }
 
 /* Practice Mode Banner (Quiet Editorial Tag) */

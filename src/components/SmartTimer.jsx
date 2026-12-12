@@ -12,6 +12,8 @@ import {
   X,
   Settings,
   Cloud,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { generateScramble, CUBE_EVENTS } from '../utils/scramble';
 import { formatTime, computeStats } from '../utils/timerStats';
@@ -46,6 +48,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     updatePenalty,
     clearCurrentSession,
     renameSession,
+    deleteSession,
   } = useTimerSessions(session);
 
   // Core timer state
@@ -68,6 +71,8 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const [showTouchpads, setShowTouchpads] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copiedScramble, setCopiedScramble] = useState(false);
+  const [isRenamingSession, setIsRenamingSession] = useState(false);
+  const [renameValue, setRenameValue] = useState('');
 
   // Touchpad states (manual touch on screen)
   const [touchLeftDown, setTouchLeftDown] = useState(false);
@@ -425,6 +430,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     };
 
     const handleKeyUp = (e) => {
+      if (isTypingTarget(e.target) || document.querySelector('.modal-backdrop')) return;
       if (e.code !== 'Space') return;
       e.preventDefault();
 
@@ -481,6 +487,31 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     }
   }, [touchLeftDown, touchRightDown, showTouchpads]);
 
+  const startRenamingSession = () => {
+    setRenameValue(activeSession?.name || '');
+    setIsRenamingSession(true);
+  };
+
+  const commitRenameSession = () => {
+    if (renameValue.trim()) {
+      renameSession(renameValue.trim());
+    }
+    setIsRenamingSession(false);
+  };
+
+  const cancelRenameSession = () => {
+    setIsRenamingSession(false);
+  };
+
+  const handleDeleteSession = () => {
+    const confirmed = window.confirm(
+      `Delete session "${activeSession?.name || 'this session'}" and all ${solves.length} solve(s)? This cannot be undone.`
+    );
+    if (confirmed) {
+      deleteSession(activeSessionId);
+    }
+  };
+
   // Display time formatting
   const displayLabel = () => {
     if (timerStatus === 'inspection' || timerStatus === 'holding' || timerStatus === 'ready') {
@@ -527,16 +558,74 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
           </select>
 
           <div className="session-controls">
-            <select
-              className="toolbar-select session-select"
-              value={activeSessionId || ''}
-              onChange={(e) => switchSession(e.target.value)}
-              disabled={timerStatus === 'running'}
-            >
-              {sessions.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-            </select>
+            {isRenamingSession ? (
+              <>
+                <input
+                  type="text"
+                  className="toolbar-select session-rename-input"
+                  value={renameValue}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitRenameSession();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelRenameSession();
+                    }
+                  }}
+                  aria-label="Session name"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={commitRenameSession}
+                  title="Save session name"
+                >
+                  <Check className="w-4 h-4 text-emerald-400" />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={cancelRenameSession}
+                  title="Cancel rename"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </>
+            ) : (
+              <>
+                <select
+                  className="toolbar-select session-select"
+                  value={activeSessionId || ''}
+                  onChange={(e) => switchSession(e.target.value)}
+                  disabled={timerStatus === 'running'}
+                >
+                  {sessions.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={startRenamingSession}
+                  disabled={timerStatus === 'running'}
+                  title="Rename session"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn danger"
+                  onClick={handleDeleteSession}
+                  disabled={timerStatus === 'running'}
+                  title="Delete session"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="toolbar-btn"
