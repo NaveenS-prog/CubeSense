@@ -1,8 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
+import {
+  deleteSessionSolves,
+  getAllSolvesBySession,
+  getCachedTombstoneSet,
+  getUserState,
+  migrateFromLocalStorage,
+  saveAllSolvesBySession,
+  saveSessionSolves,
+  saveTombstoneIds,
+  saveUserState,
+  scrubStoredSolves,
+} from '../lib/solveDb';
 
 const LEGACY_SESSION_ID = 'legacy-default';
-const TOMBSTONE_GLOBAL_KEY = 'cubesense-deleted-global';
+const PAGE_SIZE = 1000;
+const STANDARD_SOLVE_COLUMNS = 'id, type, raw_time_ms, final_time_ms, penalty, scramble, solved_at, session_id';
+const DELTA_SOLVE_COLUMNS = `${STANDARD_SOLVE_COLUMNS}, updated_at, deleted_at`;
+
+function isMissingColumnError(error) {
+  if (!error) return false;
+  const msg = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`.toLowerCase();
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    msg.includes('updated_at') ||
+    msg.includes('deleted_at') ||
+    msg.includes('column')
+  );
+}
 
 function generateUUID() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -32,28 +58,7 @@ function storageKey(userId) {
 }
 
 function getTombstoneSet(userId) {
-  const set = new Set();
-  try {
-    const globalRaw = localStorage.getItem(TOMBSTONE_GLOBAL_KEY);
-    if (globalRaw) {
-      JSON.parse(globalRaw).forEach((item) => set.add(item));
-    }
-  } catch {}
-
-  const keys = [
-    'cubesense-deleted-guest',
-    userId ? `cubesense-deleted-${userId}` : null,
-  ].filter(Boolean);
-
-  for (const k of keys) {
-    try {
-      const raw = localStorage.getItem(k);
-      if (raw) {
-        JSON.parse(raw).forEach((item) => set.add(item));
-      }
-    } catch {}
-  }
-  return set;
+  return getCachedTombstoneSet(userId);
 }
 
 function markSolveDeleted(userId, solve) {
@@ -84,24 +89,7 @@ function markSolveDeleted(userId, solve) {
     identifiers.add(`${solve.solvedAt}-${solve.finalTime ?? solve.time}`);
   }
 
-  const persistToKey = (key) => {
-    try {
-      const raw = localStorage.getItem(key);
-      const existing = raw ? JSON.parse(raw) : [];
-      const set = new Set(existing);
-      identifiers.forEach((id) => set.add(id));
-      const arr = Array.from(set).slice(-3000);
-      localStorage.setItem(key, JSON.stringify(arr));
-    } catch (err) {
-      console.warn('Unable to persist tombstone:', err);
-    }
-  };
-
-  persistToKey(TOMBSTONE_GLOBAL_KEY);
-  persistToKey('cubesense-deleted-guest');
-  if (userId) {
-    persistToKey(`cubesense-deleted-${userId}`);
-  }
+  saveTombstoneIds(userId, Array.from(identifiers));
 }
 
 function isSameSolve(a, b) {
@@ -153,7 +141,9 @@ function isSolveDeleted(userId, solve) {
 }
 
 function scrubAllLocalStorage(userId, record) {
+  scrubStoredSolves((item) => !isSolveDeleted(userId, item) && !(record && isSameSolve(item, record)));
   try {
+    if (typeof localStorage === 'undefined') return;
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (key && key.startsWith('cubesense-sessions-')) {
@@ -297,32 +287,59 @@ export function useTimerSessions(authSession) {
   const sessionsRef = useRef(sessions);
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
   const solvesBySessionRef = useRef({});
+  const lastSyncedAtRef = useRef(null);
+  const deltaSupportedRef = useRef(true);
 
-  const persistLocal = useCallback((nextSessions, nextActiveId, nextSolvesBySession) => {
-    solvesBySessionRef.current = nextSolvesBySession || {};
-    writeLocal(userId, {
+  const persistLocal = useCallback((nextSessions, nextActiveId, nextSolvesBySession, options = {}) => {
+    const map = nextSolvesBySession || {};
+    solvesBySessionRef.current = map;
+    if (options.lastSyncedAt !== undefined) {
+      lastSyncedAtRef.current = options.lastSyncedAt;
+    }
+    if (options.deltaSupported !== undefined) {
+      deltaSupportedRef.current = options.deltaSupported;
+    }
+
+    saveUserState(userId, {
       activeSessionId: nextActiveId,
       sessions: nextSessions,
-      solvesBySession: nextSolvesBySession,
+      lastSyncedAt: lastSyncedAtRef.current,
+      deltaSupported: deltaSupportedRef.current,
     });
+
+    if (options.changedSessionId) {
+      saveSessionSolves(userId, options.changedSessionId, map[options.changedSessionId] || []);
+    } else {
+      saveAllSolvesBySession(userId, map);
+    }
   }, [userId]);
 
-  const applySessionState = useCallback((nextSessions, nextActiveId, nextSolves, solvesBySession) => {
+  const applySessionState = useCallback((nextSessions, nextActiveId, nextSolves, solvesBySession, options = {}) => {
     setSessions(nextSessions);
     setActiveSessionId(nextActiveId);
     setSolves(nextSolves);
-    persistLocal(nextSessions, nextActiveId, solvesBySession);
+    persistLocal(nextSessions, nextActiveId, solvesBySession, options);
   }, [persistLocal]);
 
-  const loadFromLocal = useCallback(() => {
-    let stored = readLocal(userId);
+  const loadFromLocal = useCallback(async () => {
+    await migrateFromLocalStorage(userId);
+    let stored = await getUserState(userId);
+    let storedSolvesBySession = await getAllSolvesBySession(userId);
 
-    // If signed in, but no user solves exist yet, check guest storage and migrate them
+    // If signed in, but no user sessions exist yet, check guest storage and migrate them
     if (userId && (!stored || !stored.sessions?.length)) {
-      const guestStored = readLocal('guest');
-      if (guestStored?.sessions?.length) {
-        stored = guestStored;
-        writeLocal(userId, guestStored);
+      await migrateFromLocalStorage('guest');
+      const guestState = await getUserState('guest');
+      const guestSolves = await getAllSolvesBySession('guest');
+      if (guestState?.sessions?.length) {
+        stored = guestState;
+        storedSolvesBySession = guestSolves;
+      } else {
+        const legacyGuest = readLocal('guest');
+        if (legacyGuest?.sessions?.length) {
+          stored = legacyGuest;
+          storedSolvesBySession = legacyGuest.solvesBySession || {};
+        }
       }
     }
 
@@ -331,8 +348,8 @@ export function useTimerSessions(authSession) {
       const sid = matchingSid || stored.sessions[0].id;
 
       const cleanSolvesBySession = {};
-      for (const sId of Object.keys(stored.solvesBySession || {})) {
-        cleanSolvesBySession[sId] = (stored.solvesBySession[sId] || []).filter(
+      for (const sId of Object.keys(storedSolvesBySession || {})) {
+        cleanSolvesBySession[sId] = (storedSolvesBySession[sId] || []).filter(
           (s) => !isSolveDeleted(userId, s)
         );
       }
@@ -341,24 +358,37 @@ export function useTimerSessions(authSession) {
       const nextSid = deduped.activeId || deduped.sessions[0]?.id || sid;
       const cleanSolves = deduped.solvesBySession[nextSid] || [];
 
+      lastSyncedAtRef.current = stored.lastSyncedAt || null;
+      deltaSupportedRef.current = stored.deltaSupported !== false;
+
       applySessionState(
         deduped.sessions,
         nextSid,
         cleanSolves,
         deduped.solvesBySession,
+        { lastSyncedAt: lastSyncedAtRef.current, deltaSupported: deltaSupportedRef.current },
       );
       return {
-        ...stored,
         activeSessionId: nextSid,
         sessions: deduped.sessions,
         solvesBySession: deduped.solvesBySession,
+        lastSyncedAt: lastSyncedAtRef.current,
+        deltaSupported: deltaSupportedRef.current,
       };
     }
 
     const initial = createSessionMeta('New Session');
     const empty = { [initial.id]: [] };
-    applySessionState([initial], initial.id, [], empty);
-    return { activeSessionId: initial.id, sessions: [initial], solvesBySession: empty };
+    lastSyncedAtRef.current = null;
+    deltaSupportedRef.current = true;
+    applySessionState([initial], initial.id, [], empty, { lastSyncedAt: null, deltaSupported: true });
+    return {
+      activeSessionId: initial.id,
+      sessions: [initial],
+      solvesBySession: empty,
+      lastSyncedAt: null,
+      deltaSupported: true,
+    };
   }, [userId, applySessionState]);
 
   const fetchCloudSolves = useCallback(async (sessionId, includeLegacy = true) => {
@@ -437,18 +467,112 @@ export function useTimerSessions(authSession) {
     );
   }, [userId]);
 
+  const fetchAllCloudSolvesPaginated = useCallback(async () => {
+    if (!isSupabaseConfigured || !userId) return { rows: [], error: null };
+
+    let useDeltaCols = deltaSupportedRef.current !== false;
+    let rows = [];
+    let offset = 0;
+
+    while (true) {
+      const cols = useDeltaCols ? DELTA_SOLVE_COLUMNS : STANDARD_SOLVE_COLUMNS;
+      const { data, error } = await supabase
+        .from('solves')
+        .select(cols)
+        .eq('user_id', userId)
+        .order('solved_at', { ascending: false })
+        .range(offset, offset + PAGE_SIZE - 1);
+
+      if (error) {
+        if (useDeltaCols && isMissingColumnError(error)) {
+          useDeltaCols = false;
+          deltaSupportedRef.current = false;
+          rows = [];
+          offset = 0;
+          continue;
+        }
+        return { rows, error };
+      }
+
+      if (data?.length) {
+        rows.push(...data);
+      }
+      if (!data || data.length < PAGE_SIZE) {
+        break;
+      }
+      offset += PAGE_SIZE;
+    }
+
+    return { rows, error: null };
+  }, [userId]);
+
+  const fetchDeltaCloudSolves = useCallback(async (sinceIso) => {
+    if (!isSupabaseConfigured || !userId || !sinceIso) return { rows: [], error: null, unsupported: false };
+
+    const rows = [];
+    let offset = 0;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from('solves')
+        .select(DELTA_SOLVE_COLUMNS)
+        .eq('user_id', userId)
+        .gte('updated_at', sinceIso)
+        .order('updated_at', { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
+
+      if (error) {
+        if (isMissingColumnError(error)) {
+          deltaSupportedRef.current = false;
+          return { rows: [], error: null, unsupported: true };
+        }
+        return { rows, error, unsupported: false };
+      }
+
+      if (data?.length) {
+        rows.push(...data);
+      }
+      if (!data || data.length < PAGE_SIZE) {
+        break;
+      }
+      offset += PAGE_SIZE;
+    }
+
+    return { rows, error: null, unsupported: false };
+  }, [userId]);
+
+  const softOrHardDeleteSolves = useCallback(async (applyFilter) => {
+    if (!isSupabaseConfigured || !userId) return { error: null };
+    const now = new Date().toISOString();
+
+    if (deltaSupportedRef.current !== false) {
+      const { error } = await applyFilter(
+        supabase.from('solves').update({ deleted_at: now, updated_at: now }).eq('user_id', userId),
+      );
+      if (!error) return { error: null };
+      if (!isMissingColumnError(error)) {
+        return { error };
+      }
+      deltaSupportedRef.current = false;
+    }
+
+    return await applyFilter(
+      supabase.from('solves').delete().eq('user_id', userId),
+    );
+  }, [userId]);
+
   useEffect(() => {
     let isMounted = true;
 
     const load = async () => {
-      const localState = loadFromLocal();
+      const localState = await loadFromLocal();
       if (isMounted) setLoading(false);
 
       if (!isSupabaseConfigured || !userId) {
         return;
       }
 
-      const local = readLocal(userId) || localState;
+      const local = localState;
       const localSolvesForSession = local?.solvesBySession?.[local?.activeSessionId] || [];
 
       const { data: sessionRows, error: sessionError } = await supabase
@@ -469,27 +593,39 @@ export function useTimerSessions(authSession) {
           createdAt: new Date().toISOString(),
         };
 
-        const { data: allSolves, error: solveError } = await supabase
-          .from('solves')
-          .select('id, type, raw_time_ms, final_time_ms, penalty, scramble, solved_at, session_id')
-          .eq('user_id', userId)
-          .order('solved_at', { ascending: false });
+        const { rows: allSolves, error: solveError } = await fetchAllCloudSolvesPaginated();
 
         if (solveError) {
           console.warn('Unable to load cloud solves:', solveError);
-          loadFromLocal();
-          if (isMounted) setLoading(false);
           return;
         }
 
-        const cloudSolves = (allSolves || []).map(dbRowToRecord);
+        const cloudSolves = [];
+        for (const row of allSolves || []) {
+          if (row.deleted_at) {
+            markSolveDeleted(userId, {
+              id: row.id,
+              scramble: row.scramble,
+              solvedAt: row.solved_at,
+              finalTime: row.final_time_ms,
+              time: row.raw_time_ms,
+            });
+            continue;
+          }
+          const rec = dbRowToRecord(row);
+          if (rec) cloudSolves.push(rec);
+        }
+
         const merged = mergeSolvesByKey(cloudSolves, localSolvesForSession, userId);
         const synced = await uploadMissingLocalSolves(LEGACY_SESSION_ID, merged, false);
         const solvesBySession = { [LEGACY_SESSION_ID]: synced };
+        const syncedAt = new Date().toISOString();
 
         if (isMounted) {
-          applySessionState([legacySession], LEGACY_SESSION_ID, synced, solvesBySession);
-          setLoading(false);
+          applySessionState([legacySession], LEGACY_SESSION_ID, synced, solvesBySession, {
+            lastSyncedAt: syncedAt,
+            deltaSupported: deltaSupportedRef.current,
+          });
         }
         return;
       }
@@ -515,8 +651,6 @@ export function useTimerSessions(authSession) {
         if (insertError) {
           console.warn('Unable to create cloud session:', insertError);
           setCloudSessionsEnabled(false);
-          loadFromLocal();
-          if (isMounted) setLoading(false);
           return;
         }
 
@@ -560,44 +694,105 @@ export function useTimerSessions(authSession) {
         nextActiveId = nextSessions[0].id;
       }
 
-      const [, { data: allCloudRows, error: solveError }] = await Promise.all([
-        backfillLegacySolves(nextActiveId),
-        supabase
-          .from('solves')
-          .select('id, type, raw_time_ms, final_time_ms, penalty, scramble, solved_at, session_id')
-          .eq('user_id', userId)
-          .order('solved_at', { ascending: false }),
-      ]);
+      const lastSyncedAt = local?.lastSyncedAt || null;
+      let deltaRows = null;
+      let usedDelta = false;
 
-      if (solveError) {
-        console.warn('Unable to load solves:', solveError);
-      }
-
-      const cloudBySession = {};
-      for (const row of allCloudRows || []) {
-        const rec = dbRowToRecord(row);
-        if (!rec) continue;
-        const sid = rec.sessionId || nextActiveId;
-        if (!cloudBySession[sid]) cloudBySession[sid] = [];
-        cloudBySession[sid].push(rec);
+      if (lastSyncedAt && deltaSupportedRef.current !== false) {
+        const [, deltaResult] = await Promise.all([
+          backfillLegacySolves(nextActiveId),
+          fetchDeltaCloudSolves(lastSyncedAt),
+        ]);
+        if (!deltaResult.unsupported && !deltaResult.error) {
+          deltaRows = deltaResult.rows;
+          usedDelta = true;
+        } else if (deltaResult.error) {
+          console.warn('Delta sync failed, falling back to full sync:', deltaResult.error);
+        }
       }
 
       const solvesBySession = { ...dedupedLocalSolvesBySession };
-      await Promise.all(
-        nextSessions.map(async (s) => {
-          const localForSid = dedupedLocalSolvesBySession[s.id] || [];
-          const cloudForSid = cloudBySession[s.id] || [];
-          const merged = mergeSolvesByKey(cloudForSid, localForSid, userId);
-          const synced = await uploadMissingLocalSolves(s.id, merged, s.id !== LEGACY_SESSION_ID);
-          solvesBySession[s.id] = synced;
-        }),
-      );
+
+      if (usedDelta) {
+        const deltaUpsertsBySession = {};
+        const deletedIds = new Set();
+
+        for (const row of deltaRows || []) {
+          if (row.deleted_at) {
+            if (row.id) deletedIds.add(String(row.id));
+            markSolveDeleted(userId, {
+              id: row.id,
+              scramble: row.scramble,
+              solvedAt: row.solved_at,
+              finalTime: row.final_time_ms,
+              time: row.raw_time_ms,
+            });
+            continue;
+          }
+          const rec = dbRowToRecord(row);
+          if (!rec) continue;
+          const sid = rec.sessionId || nextActiveId;
+          if (!deltaUpsertsBySession[sid]) deltaUpsertsBySession[sid] = [];
+          deltaUpsertsBySession[sid].push(rec);
+        }
+
+        await Promise.all(
+          nextSessions.map(async (s) => {
+            const existingLocal = (solvesBySession[s.id] || []).filter(
+              (item) => item && !deletedIds.has(String(item.id)) && !isSolveDeleted(userId, item),
+            );
+            const deltaForSid = deltaUpsertsBySession[s.id] || [];
+            const merged = mergeSolvesByKey(deltaForSid, existingLocal, userId);
+            solvesBySession[s.id] = await uploadMissingLocalSolves(s.id, merged, s.id !== LEGACY_SESSION_ID);
+          }),
+        );
+      } else {
+        const [, { rows: allCloudRows, error: solveError }] = await Promise.all([
+          backfillLegacySolves(nextActiveId),
+          fetchAllCloudSolvesPaginated(),
+        ]);
+
+        if (solveError) {
+          console.warn('Unable to load solves:', solveError);
+        }
+
+        const cloudBySession = {};
+        for (const row of allCloudRows || []) {
+          if (row.deleted_at) {
+            markSolveDeleted(userId, {
+              id: row.id,
+              scramble: row.scramble,
+              solvedAt: row.solved_at,
+              finalTime: row.final_time_ms,
+              time: row.raw_time_ms,
+            });
+            continue;
+          }
+          const rec = dbRowToRecord(row);
+          if (!rec) continue;
+          const sid = rec.sessionId || nextActiveId;
+          if (!cloudBySession[sid]) cloudBySession[sid] = [];
+          cloudBySession[sid].push(rec);
+        }
+
+        await Promise.all(
+          nextSessions.map(async (s) => {
+            const localForSid = dedupedLocalSolvesBySession[s.id] || [];
+            const cloudForSid = cloudBySession[s.id] || [];
+            const merged = mergeSolvesByKey(cloudForSid, localForSid, userId);
+            solvesBySession[s.id] = await uploadMissingLocalSolves(s.id, merged, s.id !== LEGACY_SESSION_ID);
+          }),
+        );
+      }
 
       const activeSolves = solvesBySession[nextActiveId] || [];
+      const syncedAt = new Date().toISOString();
 
       if (isMounted) {
-        applySessionState(nextSessions, nextActiveId, activeSolves, solvesBySession);
-        setLoading(false);
+        applySessionState(nextSessions, nextActiveId, activeSolves, solvesBySession, {
+          lastSyncedAt: syncedAt,
+          deltaSupported: deltaSupportedRef.current,
+        });
       }
     };
 
@@ -610,7 +805,8 @@ export function useTimerSessions(authSession) {
     userId,
     loadFromLocal,
     applySessionState,
-    fetchCloudSolves,
+    fetchAllCloudSolvesPaginated,
+    fetchDeltaCloudSolves,
     backfillLegacySolves,
     uploadMissingLocalSolves,
   ]);
@@ -628,7 +824,9 @@ export function useTimerSessions(authSession) {
     };
 
     // Apply cached solves synchronously for 0ms instant switch
-    applySessionState(sessions, sessionId, cleanLocalSolves, optimisticSolvesBySession);
+    applySessionState(sessions, sessionId, cleanLocalSolves, optimisticSolvesBySession, {
+      changedSessionId: sessionId,
+    });
 
     if (!isSupabaseConfigured || !userId) {
       return;
@@ -666,7 +864,9 @@ export function useTimerSessions(authSession) {
         ...(solvesBySessionRef.current || optimisticSolvesBySession),
         [sessionId]: synced,
       };
-      applySessionState(sessions, sessionId, synced, solvesBySession);
+      applySessionState(sessions, sessionId, synced, solvesBySession, {
+        changedSessionId: sessionId,
+      });
     }
   }, [
     activeSessionId,
@@ -697,10 +897,14 @@ export function useTimerSessions(authSession) {
       }
     }
 
-    const local = readLocal(userId) || { solvesBySession: {} };
-    const solvesBySession = { ...local.solvesBySession, [meta.id]: [] };
+    const solvesBySession = {
+      ...(solvesBySessionRef.current || {}),
+      [meta.id]: [],
+    };
 
-    applySessionState(nextSessions, meta.id, [], solvesBySession);
+    applySessionState(nextSessions, meta.id, [], solvesBySession, {
+      changedSessionId: meta.id,
+    });
   }, [sessions, userId, cloudSessionsEnabled, applySessionState]);
 
   const addSolve = useCallback(async (record) => {
@@ -734,11 +938,15 @@ export function useTimerSessions(authSession) {
 
     setSolves((prev) => {
       const next = [recordWithMeta, ...prev];
-      const local = readLocal(userId) || { solvesBySession: {} };
-      persistLocal(currentSessions, currentSessionId, {
-        ...(local.solvesBySession || {}),
-        [currentSessionId]: next,
-      });
+      persistLocal(
+        currentSessions,
+        currentSessionId,
+        {
+          ...(solvesBySessionRef.current || {}),
+          [currentSessionId]: next,
+        },
+        { changedSessionId: currentSessionId },
+      );
       return next;
     });
 
@@ -785,11 +993,15 @@ export function useTimerSessions(authSession) {
     if (saved) {
       setSolves((prev) => {
         const next = [saved, ...prev.filter((item) => item && item.localId !== localId && item.id !== localId)];
-        const local = readLocal(userId) || { solvesBySession: {} };
-        persistLocal(currentSessions, currentSessionId, {
-          ...(local.solvesBySession || {}),
-          [currentSessionId]: next,
-        });
+        persistLocal(
+          currentSessions,
+          currentSessionId,
+          {
+            ...(solvesBySessionRef.current || {}),
+            [currentSessionId]: next,
+          },
+          { changedSessionId: currentSessionId },
+        );
         return next;
       });
       return saved;
@@ -804,7 +1016,7 @@ export function useTimerSessions(authSession) {
     // 1. Mark identifiers in persistent tombstone blacklist across global and user scopes
     markSolveDeleted(userId, record);
 
-    // 2. Synchronously scrub all localStorage keys, in-memory ref, and sessions
+    // 2. Synchronously scrub all localStorage keys, in-memory ref, and IndexedDB
     scrubAllLocalStorage(userId, record);
     const nextRefMap = {};
     for (const sid of Object.keys(solvesBySessionRef.current || {})) {
@@ -817,44 +1029,29 @@ export function useTimerSessions(authSession) {
     // 3. Update React active session solves state immediately
     setSolves((prev) => prev.filter((item) => !isSolveDeleted(userId, item) && !isSameSolve(item, record)));
 
-    // 4. Delete from Supabase cloud in parallel
+    // 4. Soft-delete (with hard-delete fallback) from Supabase cloud in parallel
     if (isSupabaseConfigured && userId) {
       try {
         const deleteOps = [];
         if (record.id && isValidUUID(record.id)) {
           deleteOps.push(
-            supabase
-              .from('solves')
-              .delete()
-              .eq('id', record.id)
-              .eq('user_id', userId)
-              .then(({ error }) => {
-                if (error) console.warn('Supabase delete by id failed:', error);
-              }),
+            softOrHardDeleteSolves((q) => q.eq('id', record.id)).then(({ error }) => {
+              if (error) console.warn('Supabase delete by id failed:', error);
+            }),
           );
         }
         if (record.scramble) {
           deleteOps.push(
-            supabase
-              .from('solves')
-              .delete()
-              .eq('user_id', userId)
-              .eq('scramble', record.scramble)
-              .then(({ error }) => {
-                if (error) console.warn('Supabase delete by scramble failed:', error);
-              }),
+            softOrHardDeleteSolves((q) => q.eq('scramble', record.scramble)).then(({ error }) => {
+              if (error) console.warn('Supabase delete by scramble failed:', error);
+            }),
           );
         }
         if (record.solvedAt) {
           deleteOps.push(
-            supabase
-              .from('solves')
-              .delete()
-              .eq('user_id', userId)
-              .eq('solved_at', record.solvedAt)
-              .then(({ error }) => {
-                if (error) console.warn('Supabase delete by timestamp failed:', error);
-              }),
+            softOrHardDeleteSolves((q) => q.eq('solved_at', record.solvedAt)).then(({ error }) => {
+              if (error) console.warn('Supabase delete by timestamp failed:', error);
+            }),
           );
         }
         if (deleteOps.length) {
@@ -864,7 +1061,7 @@ export function useTimerSessions(authSession) {
         console.warn('Unable to delete solve from cloud:', err);
       }
     }
-  }, [userId]);
+  }, [userId, softOrHardDeleteSolves]);
 
   const updatePenalty = useCallback(async (record, penalty) => {
     let finalTime = record.finalTime;
@@ -883,23 +1080,41 @@ export function useTimerSessions(authSession) {
 
     setSolves((prev) => {
       const next = prev.map((item) => ((item.id || item.localId) === key ? updated : item));
-      const local = readLocal(userId) || { solvesBySession: {} };
-      persistLocal(curSessions, currentSid, {
-        ...local.solvesBySession,
-        [currentSid]: next,
-      });
+      persistLocal(
+        curSessions,
+        currentSid,
+        {
+          ...(solvesBySessionRef.current || {}),
+          [currentSid]: next,
+        },
+        { changedSessionId: currentSid },
+      );
       return next;
     });
 
     if (record.id && isSupabaseConfigured && userId) {
-      const { error } = await supabase
+      const baseUpdate = {
+        penalty,
+        final_time_ms: Number.isFinite(finalTime) ? Math.round(finalTime) : null,
+      };
+      const payload = deltaSupportedRef.current !== false
+        ? { ...baseUpdate, updated_at: new Date().toISOString() }
+        : baseUpdate;
+
+      let { error } = await supabase
         .from('solves')
-        .update({
-          penalty,
-          final_time_ms: Number.isFinite(finalTime) ? Math.round(finalTime) : null,
-        })
+        .update(payload)
         .eq('id', record.id)
         .eq('user_id', userId);
+
+      if (error && payload.updated_at && isMissingColumnError(error)) {
+        deltaSupportedRef.current = false;
+        ({ error } = await supabase
+          .from('solves')
+          .update(baseUpdate)
+          .eq('id', record.id)
+          .eq('user_id', userId));
+      }
 
       if (error) {
         console.warn('Unable to update solve:', error);
@@ -916,12 +1131,13 @@ export function useTimerSessions(authSession) {
     });
 
     setSolves([]);
-    const local = readLocal(userId) || { solvesBySession: {} };
     const updatedSolvesBySession = {
-      ...(local.solvesBySession || {}),
+      ...(solvesBySessionRef.current || {}),
       [currentSid]: [],
     };
-    persistLocal(curSessions, currentSid, updatedSolvesBySession);
+    persistLocal(curSessions, currentSid, updatedSolvesBySession, {
+      changedSessionId: currentSid,
+    });
 
     // Also clean from guest storage
     const guestLocal = readLocal('guest');
@@ -937,24 +1153,16 @@ export function useTimerSessions(authSession) {
 
     if (isSupabaseConfigured && userId && currentSid) {
       try {
-        await supabase
-          .from('solves')
-          .delete()
-          .eq('session_id', currentSid)
-          .eq('user_id', userId);
-
         if (currentSid === LEGACY_SESSION_ID) {
-          await supabase
-            .from('solves')
-            .delete()
-            .is('session_id', null)
-            .eq('user_id', userId);
+          await softOrHardDeleteSolves((q) => q.is('session_id', null));
+        } else {
+          await softOrHardDeleteSolves((q) => q.eq('session_id', currentSid));
         }
       } catch (err) {
         console.warn('Unable to clear cloud solves:', err);
       }
     }
-  }, [activeSessionId, sessions, solves, userId, persistLocal]);
+  }, [activeSessionId, sessions, solves, userId, persistLocal, softOrHardDeleteSolves]);
 
   const renameSession = useCallback(async (newName) => {
     if (!newName?.trim()) return;
@@ -963,8 +1171,9 @@ export function useTimerSessions(authSession) {
 
     setSessions((prev) => {
       const next = prev.map((s) => (s.id === currentSid ? { ...s, name: trimmed } : s));
-      const local = readLocal(userId) || { solvesBySession: {} };
-      persistLocal(next, currentSid, local.solvesBySession || {});
+      persistLocal(next, currentSid, solvesBySessionRef.current || {}, {
+        changedSessionId: currentSid,
+      });
       return next;
     });
 
@@ -982,10 +1191,10 @@ export function useTimerSessions(authSession) {
     const targetSid = targetSessionId || activeSessionIdRef.current || activeSessionId;
     if (!targetSid) return;
 
-    const local = readLocal(userId) || { solvesBySession: {} };
+    const currentMap = solvesBySessionRef.current || {};
     const targetSolves = [
       ...(targetSid === (activeSessionIdRef.current || activeSessionId) ? solves : []),
-      ...(local.solvesBySession?.[targetSid] || []),
+      ...(currentMap[targetSid] || []),
     ];
 
     // Tombstone all solves in the deleted session to prevent reload resurrection
@@ -993,8 +1202,9 @@ export function useTimerSessions(authSession) {
       if (s) markSolveDeleted(userId, s);
     });
 
-    const nextSolvesBySession = { ...(local.solvesBySession || {}) };
+    const nextSolvesBySession = { ...currentMap };
     delete nextSolvesBySession[targetSid];
+    deleteSessionSolves(userId, targetSid);
 
     let nextSessions = curSessions.filter((s) => s.id !== targetSid);
     let nextActiveId = nextSessions[0]?.id || null;
@@ -1028,13 +1238,13 @@ export function useTimerSessions(authSession) {
       }
     }
 
-    // Delete from Supabase cloud
+    // Soft-delete (with hard-delete fallback) solves and delete session from Supabase cloud
     if (isSupabaseConfigured && userId) {
       try {
         if (targetSid === LEGACY_SESSION_ID) {
-          await supabase.from('solves').delete().is('session_id', null).eq('user_id', userId);
+          await softOrHardDeleteSolves((q) => q.is('session_id', null));
         } else {
-          await supabase.from('solves').delete().eq('session_id', targetSid).eq('user_id', userId);
+          await softOrHardDeleteSolves((q) => q.eq('session_id', targetSid));
           if (cloudSessionsEnabled && isValidUUID(targetSid)) {
             await supabase
               .from('timing_sessions')
@@ -1047,7 +1257,7 @@ export function useTimerSessions(authSession) {
         console.warn('Unable to delete cloud session:', err);
       }
     }
-  }, [activeSessionId, sessions, solves, userId, cloudSessionsEnabled, applySessionState]);
+  }, [activeSessionId, sessions, solves, userId, cloudSessionsEnabled, applySessionState, softOrHardDeleteSolves]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) || null,

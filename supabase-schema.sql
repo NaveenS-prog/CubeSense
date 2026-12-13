@@ -95,3 +95,10 @@ with check (auth.uid() = user_id);
 
 create index if not exists solves_session_solved_at_idx
 on public.solves (session_id, solved_at desc);
+
+-- Incremental delta sync & soft-delete support (idempotent migration)
+alter table public.solves add column if not exists updated_at timestamptz not null default now();
+alter table public.solves add column if not exists deleted_at timestamptz;
+
+create index if not exists solves_user_updated_at_idx
+on public.solves (user_id, updated_at desc);
