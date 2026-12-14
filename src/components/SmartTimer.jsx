@@ -33,7 +33,7 @@ import CubeNetVisualizer from './CubeNetVisualizer';
 
 const INSPECTION_LIMIT_MS = 15000;
 const INSPECTION_DNF_MS = 17000;
-const HOLD_TO_START_MS = 300;
+const HOLD_TO_START_MS = 100;
 
 function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const {
