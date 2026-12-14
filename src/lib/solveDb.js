@@ -8,8 +8,9 @@ const TOMBSTONE_GLOBAL_KEY = 'cubesense-deleted-global';
 let dbPromise = null;
 let idbAvailable = typeof indexedDB !== 'undefined';
 
-// In-memory tombstone cache for synchronous isSolveDeleted checks
+// In-memory tombstone cache for synchronous O(1) isSolveDeleted checks
 const tombstoneCache = new Map();
+const combinedTombstoneCache = new Map();
 
 function userKey(userId) {
   return userId || 'guest';
@@ -281,6 +282,7 @@ export async function loadTombstones(userId) {
         const ids = results[idx]?.ids || readLocalStorageJson(scope) || [];
         tombstoneCache.set(scope, new Set(ids));
       });
+      combinedTombstoneCache.clear();
       return;
     } catch (err) {
       console.warn('IndexedDB loadTombstones failed, falling back to localStorage:', err);
@@ -291,9 +293,14 @@ export async function loadTombstones(userId) {
     const ids = readLocalStorageJson(scope) || [];
     tombstoneCache.set(scope, new Set(ids));
   }
+  combinedTombstoneCache.clear();
 }
 
 export function getCachedTombstoneSet(userId) {
+  const cacheKey = userKey(userId);
+  const existing = combinedTombstoneCache.get(cacheKey);
+  if (existing) return existing;
+
   const combined = new Set();
   for (const scope of getScopeKeys(userId)) {
     let set = tombstoneCache.get(scope);
@@ -304,6 +311,7 @@ export function getCachedTombstoneSet(userId) {
     }
     set.forEach((id) => combined.add(id));
   }
+  combinedTombstoneCache.set(cacheKey, combined);
   return combined;
 }
 
@@ -323,6 +331,7 @@ export async function saveTombstoneIds(userId, identifiers) {
     tombstoneCache.set(scope, new Set(trimmed));
     updatedByScope.push({ scope, ids: trimmed });
   }
+  combinedTombstoneCache.clear();
 
   const db = await openDb();
   if (db) {

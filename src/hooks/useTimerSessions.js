@@ -1016,52 +1016,59 @@ export function useTimerSessions(authSession) {
     // 1. Mark identifiers in persistent tombstone blacklist across global and user scopes
     markSolveDeleted(userId, record);
 
-    // 2. Synchronously scrub all localStorage keys, in-memory ref, and IndexedDB
-    scrubAllLocalStorage(userId, record);
+    // 2. Update in-memory solvesBySessionRef and persist only affected session(s)
+    const currentSid = activeSessionIdRef.current || activeSessionId;
     const nextRefMap = {};
+    const changedSessionIds = [];
     for (const sid of Object.keys(solvesBySessionRef.current || {})) {
-      nextRefMap[sid] = (solvesBySessionRef.current[sid] || []).filter(
-        (item) => item && !isSolveDeleted(userId, item) && !isSameSolve(item, record),
-      );
+      const list = solvesBySessionRef.current[sid] || [];
+      const filtered = list.filter((item) => item && !isSameSolve(item, record));
+      nextRefMap[sid] = filtered;
+      if (filtered.length !== list.length || sid === currentSid) {
+        changedSessionIds.push(sid);
+      }
     }
     solvesBySessionRef.current = nextRefMap;
 
-    // 3. Update React active session solves state immediately
-    setSolves((prev) => prev.filter((item) => !isSolveDeleted(userId, item) && !isSameSolve(item, record)));
+    // 3. Update React active session solves state immediately (<1ms)
+    setSolves((prev) => prev.filter((item) => item && !isSameSolve(item, record)));
 
-    // 4. Soft-delete (with hard-delete fallback) from Supabase cloud in parallel
+    // 4. Persist updated session(s) to IndexedDB in background (without scanning all sessions/localStorage)
+    for (const sid of changedSessionIds) {
+      saveSessionSolves(userId, sid, nextRefMap[sid] || []);
+    }
+
+    // 5. Soft-delete (with hard-delete fallback) from Supabase cloud
     if (isSupabaseConfigured && userId) {
       try {
-        const deleteOps = [];
         if (record.id && isValidUUID(record.id)) {
-          deleteOps.push(
-            softOrHardDeleteSolves((q) => q.eq('id', record.id)).then(({ error }) => {
-              if (error) console.warn('Supabase delete by id failed:', error);
-            }),
-          );
-        }
-        if (record.scramble) {
-          deleteOps.push(
-            softOrHardDeleteSolves((q) => q.eq('scramble', record.scramble)).then(({ error }) => {
-              if (error) console.warn('Supabase delete by scramble failed:', error);
-            }),
-          );
-        }
-        if (record.solvedAt) {
-          deleteOps.push(
-            softOrHardDeleteSolves((q) => q.eq('solved_at', record.solvedAt)).then(({ error }) => {
-              if (error) console.warn('Supabase delete by timestamp failed:', error);
-            }),
-          );
-        }
-        if (deleteOps.length) {
-          await Promise.all(deleteOps);
+          const { error } = await softOrHardDeleteSolves((q) => q.eq('id', record.id));
+          if (error) console.warn('Supabase delete by id failed:', error);
+        } else {
+          const deleteOps = [];
+          if (record.scramble) {
+            deleteOps.push(
+              softOrHardDeleteSolves((q) => q.eq('scramble', record.scramble)).then(({ error }) => {
+                if (error) console.warn('Supabase delete by scramble failed:', error);
+              }),
+            );
+          }
+          if (record.solvedAt) {
+            deleteOps.push(
+              softOrHardDeleteSolves((q) => q.eq('solved_at', record.solvedAt)).then(({ error }) => {
+                if (error) console.warn('Supabase delete by timestamp failed:', error);
+              }),
+            );
+          }
+          if (deleteOps.length) {
+            await Promise.all(deleteOps);
+          }
         }
       } catch (err) {
         console.warn('Unable to delete solve from cloud:', err);
       }
     }
-  }, [userId, softOrHardDeleteSolves]);
+  }, [activeSessionId, userId, softOrHardDeleteSolves]);
 
   const updatePenalty = useCallback(async (record, penalty) => {
     let finalTime = record.finalTime;
