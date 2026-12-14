@@ -28,12 +28,12 @@ export function formatSolveDisplay(record) {
 }
 
 /**
- * Calculates a trimmed WCA Average of N (e.g. Ao5 or Ao12).
- * Solves array must contain exactly `count` items.
+ * Calculates a trimmed WCA Average of N (e.g. Ao5, Ao12, Ao50, Ao100).
  *
  * Official WCA rule (Article 9f):
- * - Exactly 1 DNF is allowed in an Ao5 or Ao12: it counts as the single worst time and is trimmed.
- * - 2 or more DNFs in an Ao5/Ao12 results in a DNF average.
+ * - Trims ceil(N * 0.05) best and ceil(N * 0.05) worst solves (1 for N<=20, 3 for N=50, 5 for N=100).
+ * - Up to `trimCount` DNFs are allowed (counted as the worst times and trimmed).
+ * - More than `trimCount` DNFs results in a DNF average.
  */
 export function calculateTrimmedAverage(solvesChunk) {
   if (!Array.isArray(solvesChunk) || solvesChunk.length < 3) return null;
@@ -50,8 +50,12 @@ export function calculateTrimmedAverage(solvesChunk) {
     }
   }
 
-  // WCA rule: 2 or more DNFs in Ao5/Ao12 means the entire average is DNF
-  if (dnfCount >= 2) {
+  const n = validTimes.length + dnfCount;
+  if (n < 3) return null;
+
+  const trimCount = Math.ceil(n * 0.05);
+
+  if (dnfCount > trimCount) {
     return 'DNF';
   }
 
@@ -60,17 +64,8 @@ export function calculateTrimmedAverage(solvesChunk) {
   // Sort valid times ascending
   validTimes.sort((a, b) => a - b);
 
-  if (dnfCount === 1) {
-    // The DNF is the single worst time (trimmed off top).
-    // The best time is trimmed off bottom (validTimes[0]).
-    const trimmed = validTimes.slice(1);
-    if (!trimmed.length) return 'DNF';
-    const sum = trimmed.reduce((acc, t) => acc + t, 0);
-    return sum / trimmed.length;
-  }
-
-  // 0 DNFs: trim lowest and highest
-  const trimmed = validTimes.slice(1, -1);
+  const upperTrim = trimCount - dnfCount;
+  const trimmed = validTimes.slice(trimCount, validTimes.length - upperTrim);
   if (!trimmed.length) return 'DNF';
   const sum = trimmed.reduce((acc, t) => acc + t, 0);
   return sum / trimmed.length;
@@ -85,8 +80,20 @@ export function averageOf(records, count) {
   return calculateTrimmedAverage(chunk);
 }
 
+function computeBestAverage(chronological, count) {
+  if (chronological.length < count) return null;
+  let best = null;
+  for (let i = 0; i <= chronological.length - count; i++) {
+    const val = calculateTrimmedAverage(chronological.slice(i, i + count));
+    if (typeof val === 'number' && (best === null || val < best)) {
+      best = val;
+    }
+  }
+  return best;
+}
+
 /**
- * Computes comprehensive session statistics including best Ao5 and best Ao12.
+ * Computes comprehensive session statistics including best Ao5, Ao12, Ao50, and Ao100.
  */
 export function computeStats(solves) {
   if (!Array.isArray(solves) || solves.length === 0) {
@@ -98,6 +105,10 @@ export function computeStats(solves) {
       bestAo5: null,
       ao12: null,
       bestAo12: null,
+      ao50: null,
+      bestAo50: null,
+      ao100: null,
+      bestAo100: null,
       totalCount: 0,
       validCount: 0,
       dnfCount: 0,
@@ -126,33 +137,11 @@ export function computeStats(solves) {
   // Solves are stored newest-first. Reverse to chronological order to calculate sliding best averages.
   const chronological = [...solves].filter(Boolean).reverse();
 
-  // Find Best Ao5
-  let bestAo5 = null;
-  if (chronological.length >= 5) {
-    for (let i = 0; i <= chronological.length - 5; i++) {
-      const windowChunk = chronological.slice(i, i + 5);
-      const val = calculateTrimmedAverage(windowChunk);
-      if (typeof val === 'number') {
-        if (bestAo5 === null || val < bestAo5) {
-          bestAo5 = val;
-        }
-      }
-    }
-  }
-
-  // Find Best Ao12
-  let bestAo12 = null;
-  if (chronological.length >= 12) {
-    for (let i = 0; i <= chronological.length - 12; i++) {
-      const windowChunk = chronological.slice(i, i + 12);
-      const val = calculateTrimmedAverage(windowChunk);
-      if (typeof val === 'number') {
-        if (bestAo12 === null || val < bestAo12) {
-          bestAo12 = val;
-        }
-      }
-    }
-  }
+  // Find Best Ao5, Ao12, Ao50, Ao100
+  const bestAo5 = computeBestAverage(chronological, 5);
+  const bestAo12 = computeBestAverage(chronological, 12);
+  const bestAo50 = computeBestAverage(chronological, 50);
+  const bestAo100 = computeBestAverage(chronological, 100);
 
   const dnfCount = solves.filter((s) => s && s.penalty === 'DNF').length;
   const plus2Count = solves.filter((s) => s && s.penalty === '+2').length;
@@ -165,6 +154,10 @@ export function computeStats(solves) {
     bestAo5,
     ao12: averageOf(solves, 12),
     bestAo12,
+    ao50: averageOf(solves, 50),
+    bestAo50,
+    ao100: averageOf(solves, 100),
+    bestAo100,
     totalCount: solves.filter(Boolean).length,
     validCount: valid.length,
     dnfCount,

@@ -43,6 +43,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     solves,
     createSession,
     switchSession,
+    switchOrCreateEventSession,
     addSolve,
     deleteSolve,
     updatePenalty,
@@ -68,15 +69,10 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const [useInspection, setUseInspection] = useState(true);
   const [soundActive, setSoundActive] = useState(() => isSoundEnabled());
   const [showVisualizer, setShowVisualizer] = useState(false);
-  const [showTouchpads, setShowTouchpads] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copiedScramble, setCopiedScramble] = useState(false);
   const [isRenamingSession, setIsRenamingSession] = useState(false);
   const [renameValue, setRenameValue] = useState('');
-
-  // Touchpad states (manual touch on screen)
-  const [touchLeftDown, setTouchLeftDown] = useState(false);
-  const [touchRightDown, setTouchRightDown] = useState(false);
 
   // Refs for high-speed performance / animation frame loops
   const timerStatusRef = useRef(timerStatus);
@@ -88,7 +84,6 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const lastInspectionTextRef = useRef('');
   const scrambleRef = useRef(scramble);
   const inspectionPenaltyRef = useRef(inspectionPenalty);
-  const touchpadsDownRef = useRef(false);
   const ignoreNextSpaceUpRef = useRef(false);
   const warned8sRef = useRef(false);
   const warned12sRef = useRef(false);
@@ -385,7 +380,6 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     if (timerStatusRef.current === 'idle') return;
     clearHoldTimeout();
     stopAnimation();
-    touchpadsDownRef.current = false;
     setDisplayTime(0);
     setInspectionElapsed(0);
     setInspectionRemaining(INSPECTION_LIMIT_MS);
@@ -406,9 +400,11 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
 
   const handleEventChange = (e) => {
     const ev = e.target.value;
+    const evObj = CUBE_EVENTS.find((item) => item.id === ev);
+    switchOrCreateEventSession(ev, evObj?.name || ev);
+    selectedEventRef.current = ev;
     setSelectedEvent(ev);
     setScramble(getQueuedScramble(ev));
-    warmScrambleQueue(ev);
   };
 
   const toggleSound = () => {
@@ -509,27 +505,14 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     };
   }, []);
 
-  // Touchpad event handlers
+  // Sync selectedEvent & scramble when activeSession changes
   useEffect(() => {
-    const bothPadsTouched = touchLeftDown && touchRightDown;
-    const wasTouched = touchpadsDownRef.current;
-
-    if (showTouchpads) {
-      touchpadsDownRef.current = bothPadsTouched;
-
-      if (!wasTouched && bothPadsTouched) {
-        if (timerStatusRef.current === 'inspection' || (!useInspectionRef.current && (timerStatusRef.current === 'idle' || timerStatusRef.current === 'stopped'))) {
-          beginHoldToStartRef.current?.();
-        }
-      } else if (wasTouched && !bothPadsTouched && timerStatusRef.current === 'holding') {
-        abortHoldToStartRef.current?.();
-      } else if (wasTouched && !bothPadsTouched && timerStatusRef.current === 'ready') {
-        startSolveRef.current?.();
-      } else if (!wasTouched && bothPadsTouched && timerStatusRef.current === 'running') {
-        stopSolveRef.current?.();
-      }
+    if (!practiceCase && activeSession?.event && activeSession.event !== selectedEventRef.current) {
+      selectedEventRef.current = activeSession.event;
+      setSelectedEvent(activeSession.event);
+      setScramble(getQueuedScramble(activeSession.event));
     }
-  }, [touchLeftDown, touchRightDown, showTouchpads]);
+  }, [activeSession?.id, activeSession?.event, practiceCase]);
 
   const startRenamingSession = () => {
     setRenameValue(activeSession?.name || '');
@@ -674,7 +657,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
             <button
               type="button"
               className="toolbar-btn"
-              onClick={createSession}
+              onClick={() => createSession(selectedEvent)}
               disabled={timerStatus === 'running'}
             >
               + Session
@@ -795,28 +778,6 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
           )}
         </div>
 
-        {/* On-Screen Touchpads (For Mobile / Touchscreen or Visual Mouse Cubing) */}
-        {showTouchpads && (
-          <div className="onscreen-touchpads">
-            <div
-              className={`touchpad-zone left ${touchLeftDown ? 'active' : ''}`}
-              onPointerDown={() => setTouchLeftDown(true)}
-              onPointerUp={() => setTouchLeftDown(false)}
-              onPointerLeave={() => setTouchLeftDown(false)}
-            >
-              <span>LEFT PAD</span>
-            </div>
-            <div
-              className={`touchpad-zone right ${touchRightDown ? 'active' : ''}`}
-              onPointerDown={() => setTouchRightDown(true)}
-              onPointerUp={() => setTouchRightDown(false)}
-              onPointerLeave={() => setTouchRightDown(false)}
-            >
-              <span>RIGHT PAD</span>
-            </div>
-          </div>
-        )}
-
         <div className="timer-footer-hints">
           <div className="flex items-center gap-3 text-xs text-[var(--text-muted)]">
             <label className="flex items-center gap-1.5 cursor-pointer">
@@ -827,16 +788,6 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
                 className="rounded accent-[var(--accent-blue)]"
               />
               <span>15s WCA Inspection</span>
-            </label>
-
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showTouchpads}
-                onChange={(e) => setShowTouchpads(e.target.checked)}
-                className="rounded accent-[var(--accent-blue)]"
-              />
-              <span>On-Screen Touchpads</span>
             </label>
           </div>
         </div>

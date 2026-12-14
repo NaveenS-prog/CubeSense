@@ -102,3 +102,6 @@ alter table public.solves add column if not exists deleted_at timestamptz;
 
 create index if not exists solves_user_updated_at_idx
 on public.solves (user_id, updated_at desc);
+
+-- Event-linked sessions (idempotent migration)
+alter table public.timing_sessions add column if not exists event text not null default '3x3';

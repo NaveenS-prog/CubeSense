@@ -443,47 +443,6 @@ body {
   font-weight: 600;
 }
 
-/* On-Screen Touchpads */
-.onscreen-touchpads {
-  display: flex;
-  gap: 1.25rem;
-  width: 100%;
-  max-width: 540px;
-  margin-top: 2rem;
-  user-select: none;
-  touch-action: none;
-}
-
-.touchpad-zone {
-  flex: 1;
-  height: 96px;
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface);
-  border: 1px dashed var(--border-base);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  transition: all 0.12s ease;
-}
-
-.touchpad-zone:hover {
-  border-color: var(--border-strong);
-  color: var(--text-secondary);
-}
-
-.touchpad-zone:active,
-.touchpad-zone.active {
-  background: rgba(16, 185, 129, 0.1);
-  border-color: var(--state-ready);
-  border-style: solid;
-  color: var(--state-ready);
-}
-
 .timer-footer-hints {
   margin-top: 2rem;
   display: flex;

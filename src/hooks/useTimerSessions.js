@@ -45,10 +45,11 @@ function isValidUUID(str) {
   return typeof str === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
 }
 
-function createSessionMeta(name) {
+function createSessionMeta(name, event = '3x3') {
   return {
     id: generateUUID(),
     name,
+    event: event || '3x3',
     createdAt: new Date().toISOString(),
   };
 }
@@ -289,6 +290,8 @@ export function useTimerSessions(authSession) {
   const solvesBySessionRef = useRef({});
   const lastSyncedAtRef = useRef(null);
   const deltaSupportedRef = useRef(true);
+  const sessionEventSupportedRef = useRef(true);
+  const lastActiveByEventRef = useRef({});
 
   const persistLocal = useCallback((nextSessions, nextActiveId, nextSolvesBySession, options = {}) => {
     const map = nextSolvesBySession || {};
@@ -315,6 +318,12 @@ export function useTimerSessions(authSession) {
   }, [userId]);
 
   const applySessionState = useCallback((nextSessions, nextActiveId, nextSolves, solvesBySession, options = {}) => {
+    sessionsRef.current = nextSessions;
+    activeSessionIdRef.current = nextActiveId;
+    const active = nextSessions.find((s) => s.id === nextActiveId);
+    if (active?.id) {
+      lastActiveByEventRef.current[active.event || '3x3'] = active.id;
+    }
     setSessions(nextSessions);
     setActiveSessionId(nextActiveId);
     setSolves(nextSolves);
@@ -344,8 +353,12 @@ export function useTimerSessions(authSession) {
     }
 
     if (stored?.sessions?.length) {
-      const matchingSid = stored.sessions.find((s) => s.id === stored.activeSessionId)?.id;
-      const sid = matchingSid || stored.sessions[0].id;
+      const normalizedSessions = stored.sessions.map((s) => ({
+        ...s,
+        event: s.event || '3x3',
+      }));
+      const matchingSid = normalizedSessions.find((s) => s.id === stored.activeSessionId)?.id;
+      const sid = matchingSid || normalizedSessions[0].id;
 
       const cleanSolvesBySession = {};
       for (const sId of Object.keys(storedSolvesBySession || {})) {
@@ -354,7 +367,7 @@ export function useTimerSessions(authSession) {
         );
       }
 
-      const deduped = deduplicateSessions(stored.sessions, cleanSolvesBySession, sid, userId);
+      const deduped = deduplicateSessions(normalizedSessions, cleanSolvesBySession, sid, userId);
       const nextSid = deduped.activeId || deduped.sessions[0]?.id || sid;
       const cleanSolves = deduped.solvesBySession[nextSid] || [];
 
@@ -575,11 +588,20 @@ export function useTimerSessions(authSession) {
       const local = localState;
       const localSolvesForSession = local?.solvesBySession?.[local?.activeSessionId] || [];
 
-      const { data: sessionRows, error: sessionError } = await supabase
+      let { data: sessionRows, error: sessionError } = await supabase
         .from('timing_sessions')
-        .select('id, name, created_at')
+        .select('id, name, created_at, event')
         .eq('user_id', userId)
         .order('created_at', { ascending: true });
+
+      if (sessionError && isMissingColumnError(sessionError)) {
+        sessionEventSupportedRef.current = false;
+        ({ data: sessionRows, error: sessionError } = await supabase
+          .from('timing_sessions')
+          .select('id, name, created_at')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: true }));
+      }
 
       if (!isMounted) return;
 
@@ -632,21 +654,36 @@ export function useTimerSessions(authSession) {
 
       setCloudSessionsEnabled(true);
 
+      const localEventById = new Map((local?.sessions || []).map((s) => [s.id, s.event]));
       let nextSessions = sessionRows?.map((row) => ({
         id: row.id,
         name: row.name,
+        event: row.event || localEventById.get(row.id) || '3x3',
         createdAt: row.created_at,
       })) || [];
 
       let nextActiveId = local?.activeSessionId;
 
       if (!nextSessions.length) {
-        const created = createSessionMeta('New Session');
-        const { data: inserted, error: insertError } = await supabase
+        const created = createSessionMeta('New Session', '3x3');
+        const insertRow = sessionEventSupportedRef.current
+          ? { id: created.id, user_id: userId, name: created.name, event: created.event }
+          : { id: created.id, user_id: userId, name: created.name };
+
+        let { data: inserted, error: insertError } = await supabase
           .from('timing_sessions')
-          .insert({ id: created.id, user_id: userId, name: created.name })
-          .select('id, name, created_at')
+          .insert(insertRow)
+          .select(sessionEventSupportedRef.current ? 'id, name, created_at, event' : 'id, name, created_at')
           .single();
+
+        if (insertError && sessionEventSupportedRef.current && isMissingColumnError(insertError)) {
+          sessionEventSupportedRef.current = false;
+          ({ data: inserted, error: insertError } = await supabase
+            .from('timing_sessions')
+            .insert({ id: created.id, user_id: userId, name: created.name })
+            .select('id, name, created_at')
+            .single());
+        }
 
         if (insertError) {
           console.warn('Unable to create cloud session:', insertError);
@@ -657,6 +694,7 @@ export function useTimerSessions(authSession) {
         nextSessions = [{
           id: inserted.id,
           name: inserted.name,
+          event: inserted.event || created.event || '3x3',
           createdAt: inserted.created_at,
         }];
         nextActiveId = inserted.id;
@@ -812,8 +850,9 @@ export function useTimerSessions(authSession) {
   ]);
 
   const switchSession = useCallback(async (sessionId) => {
-    if (sessionId === activeSessionId) return;
+    if (sessionId === (activeSessionIdRef.current || activeSessionId)) return;
 
+    const curSessions = sessionsRef.current?.length ? sessionsRef.current : sessions;
     const cached = solvesBySessionRef.current?.[sessionId]
       ?? readLocal(userId)?.solvesBySession?.[sessionId]
       ?? [];
@@ -824,7 +863,7 @@ export function useTimerSessions(authSession) {
     };
 
     // Apply cached solves synchronously for 0ms instant switch
-    applySessionState(sessions, sessionId, cleanLocalSolves, optimisticSolvesBySession, {
+    applySessionState(curSessions, sessionId, cleanLocalSolves, optimisticSolvesBySession, {
       changedSessionId: sessionId,
     });
 
@@ -864,7 +903,8 @@ export function useTimerSessions(authSession) {
         ...(solvesBySessionRef.current || optimisticSolvesBySession),
         [sessionId]: synced,
       };
-      applySessionState(sessions, sessionId, synced, solvesBySession, {
+      const latestSessions = sessionsRef.current?.length ? sessionsRef.current : curSessions;
+      applySessionState(latestSessions, sessionId, synced, solvesBySession, {
         changedSessionId: sessionId,
       });
     }
@@ -878,24 +918,19 @@ export function useTimerSessions(authSession) {
     uploadMissingLocalSolves,
   ]);
 
-  const createSession = useCallback(async () => {
-    let n = sessions.length + 1;
-    while (sessions.some((s) => (s.name || '').trim() === `Session ${n}`)) {
-      n += 1;
-    }
-    const name = `Session ${n}`;
-    const meta = createSessionMeta(name);
-    const nextSessions = [...sessions, meta];
-
-    if (isSupabaseConfigured && userId && cloudSessionsEnabled) {
-      const { error } = await supabase
-        .from('timing_sessions')
-        .insert({ id: meta.id, user_id: userId, name: meta.name });
-
-      if (error) {
-        console.warn('Unable to create cloud session:', error);
+  const createSession = useCallback(async (event = '3x3', customName) => {
+    const normalizedEvent = typeof event === 'string' && event.trim() ? event.trim() : '3x3';
+    const curSessions = sessionsRef.current?.length ? sessionsRef.current : sessions;
+    let name = typeof customName === 'string' && customName.trim() ? customName.trim() : '';
+    if (!name) {
+      let n = curSessions.length + 1;
+      while (curSessions.some((s) => (s.name || '').trim() === `Session ${n}`)) {
+        n += 1;
       }
+      name = `Session ${n}`;
     }
+    const meta = createSessionMeta(name, normalizedEvent);
+    const nextSessions = [...curSessions, meta];
 
     const solvesBySession = {
       ...(solvesBySessionRef.current || {}),
@@ -905,7 +940,47 @@ export function useTimerSessions(authSession) {
     applySessionState(nextSessions, meta.id, [], solvesBySession, {
       changedSessionId: meta.id,
     });
+
+    if (isSupabaseConfigured && userId && cloudSessionsEnabled) {
+      const insertRow = sessionEventSupportedRef.current
+        ? { id: meta.id, user_id: userId, name: meta.name, event: meta.event }
+        : { id: meta.id, user_id: userId, name: meta.name };
+
+      let { error } = await supabase
+        .from('timing_sessions')
+        .insert(insertRow);
+
+      if (error && sessionEventSupportedRef.current && isMissingColumnError(error)) {
+        sessionEventSupportedRef.current = false;
+        ({ error } = await supabase
+          .from('timing_sessions')
+          .insert({ id: meta.id, user_id: userId, name: meta.name }));
+      }
+
+      if (error) {
+        console.warn('Unable to create cloud session:', error);
+      }
+    }
+
+    return meta;
   }, [sessions, userId, cloudSessionsEnabled, applySessionState]);
+
+  const switchOrCreateEventSession = useCallback(async (event = '3x3', defaultName) => {
+    const normalizedEvent = typeof event === 'string' && event.trim() ? event.trim() : '3x3';
+    const curSessions = sessionsRef.current?.length ? sessionsRef.current : sessions;
+    const lastId = lastActiveByEventRef.current[normalizedEvent];
+    let match = lastId
+      ? curSessions.find((s) => s.id === lastId && (s.event || '3x3') === normalizedEvent)
+      : null;
+    if (!match) {
+      match = curSessions.find((s) => (s.event || '3x3') === normalizedEvent);
+    }
+    if (match) {
+      await switchSession(match.id);
+      return match;
+    }
+    return await createSession(normalizedEvent, defaultName || normalizedEvent);
+  }, [sessions, switchSession, createSession]);
 
   const addSolve = useCallback(async (record) => {
     let currentSessionId = activeSessionIdRef.current || activeSessionId;
@@ -1271,6 +1346,12 @@ export function useTimerSessions(authSession) {
     [sessions, activeSessionId],
   );
 
+  useEffect(() => {
+    if (activeSession?.id) {
+      lastActiveByEventRef.current[activeSession.event || '3x3'] = activeSession.id;
+    }
+  }, [activeSession]);
+
   return {
     sessions,
     activeSession,
@@ -1279,6 +1360,7 @@ export function useTimerSessions(authSession) {
     loading,
     createSession,
     switchSession,
+    switchOrCreateEventSession,
     addSolve,
     deleteSolve,
     updatePenalty,
