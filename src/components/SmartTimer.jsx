@@ -41,6 +41,19 @@ const INSPECTION_LIMIT_MS = 15000;
 const INSPECTION_DNF_MS = 17000;
 const HOLD_TO_START_MS = 100;
 
+// Mirrors csTimer's scrASize formula (scramble.js) so long scrambles (4x4, 5x5, Megaminx) stay compact at the top
+function computeScrambleFontSize(text) {
+  const len = (text || '').length;
+  const rem = Math.max(0.72, Math.min(1.18, Math.pow(55 / Math.max(len, 15), 0.3)));
+  return `${rem.toFixed(2)}rem`;
+}
+
+// Mirrors csTimer's ui.setAutoShow: synchronously hides/shows chrome during inspection & solving with zero layout shift
+function setTimerFocusMode(active) {
+  if (typeof document === 'undefined') return;
+  document.body.classList.toggle('timer-focus-mode', Boolean(active));
+}
+
 function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const {
     sessions,
@@ -90,6 +103,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const rafRef = useRef(null);
   const timerDigitsRef = useRef(null);
   const scrambleBlockRef = useRef(null);
+  const scrambleTextRef = useRef(null);
   const lastInspectionTextRef = useRef('');
   const scrambleRef = useRef(scramble);
   const activeSolveScrambleRef = useRef(null);
@@ -128,30 +142,42 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     lastPbRef.current = currentStats.pb;
   }, [currentStats.pb]);
 
+  const writeScrambleDom = useCallback((text) => {
+    scrambleRef.current = text;
+    if (scrambleTextRef.current) {
+      scrambleTextRef.current.textContent = text;
+      scrambleTextRef.current.style.fontSize = computeScrambleFontSize(text);
+    }
+  }, []);
+
   const applyNextScramble = useCallback((event = selectedEventRef.current, useCache = false) => {
     const reqId = ++scrambleReqRef.current;
     if (practiceCase) {
+      writeScrambleDom(practiceCase.setupScramble);
       setScramble(practiceCase.setupScramble);
       return;
     }
 
     const ready = peekOrTakeScramble(event, useCache);
     if (ready) {
+      writeScrambleDom(ready);
       setScramble(ready);
       return;
     }
 
+    writeScrambleDom(GENERATING_SCRAMBLE_TEXT);
     setScramble(GENERATING_SCRAMBLE_TEXT);
     requestScramble(event)
       .then((next) => {
         if (scrambleReqRef.current === reqId && selectedEventRef.current === event) {
+          writeScrambleDom(next);
           setScramble(next);
         }
       })
       .catch((err) => {
         console.warn('Unable to generate scramble:', err);
       });
-  }, [practiceCase]);
+  }, [practiceCase, writeScrambleDom]);
 
   // Warm scramble queue on mount & populate initial scramble if cache was empty
   useEffect(() => {
@@ -224,10 +250,11 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       return;
     }
 
-    // Save the scramble being inspected, hide the board instantly (0ms),
-    // and load the next scramble in the background so it is already ready on stop.
+    // Save the scramble being inspected, hide all chrome synchronously (exact csTimer focus mode),
+    // and load the next scramble directly into the hidden DOM so it is already ready on stop.
     activeSolveScrambleRef.current = scrambleRef.current;
     scrambleBlockRef.current?.classList.add('scramble-block--hidden');
+    setTimerFocusMode(true);
 
     const startedAt = performance.now();
     inspectionStartRef.current = startedAt;
@@ -281,6 +308,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
           timerDigitsRef.current.textContent = 'DNF';
         }
         scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
+        setTimerFocusMode(false);
         setInspectionRemaining(0);
         setPenalty('DNF');
         setStatus('stopped');
@@ -361,10 +389,11 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       setPenalty(inspectionTime > INSPECTION_LIMIT_MS ? '+2' : null);
     }
 
-    // In no-inspection mode, hide the board instantly, capture the scramble, and preload the next one now
+    // In no-inspection mode, hide all chrome synchronously, capture the scramble, and preload the next one now
     if (!activeSolveScrambleRef.current) {
       activeSolveScrambleRef.current = scrambleRef.current;
       scrambleBlockRef.current?.classList.add('scramble-block--hidden');
+      setTimerFocusMode(true);
       applyNextScramble(selectedEventRef.current, false);
     }
 
@@ -399,6 +428,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
         timerDigitsRef.current.textContent = formatTime(rawTime);
       }
       scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
+      setTimerFocusMode(false);
 
       setDisplayTime(rawTime);
       setStatus('stopped');
@@ -437,6 +467,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     clearHoldTimeout();
     stopAnimation();
     scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
+    setTimerFocusMode(false);
     setStatus('idle');
     setDisplayTime(0);
     setInspectionElapsed(0);
@@ -453,10 +484,12 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     if (activeSolveScrambleRef.current) {
       // Cancel any in-flight preload and restore the scramble being inspected
       scrambleReqRef.current++;
+      writeScrambleDom(activeSolveScrambleRef.current);
       setScramble(activeSolveScrambleRef.current);
       activeSolveScrambleRef.current = null;
     }
     scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
+    setTimerFocusMode(false);
     setDisplayTime(0);
     setInspectionElapsed(0);
     setInspectionRemaining(INSPECTION_LIMIT_MS);
@@ -580,6 +613,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       window.removeEventListener('keyup', handleKeyUp);
       clearHoldTimeout();
       stopAnimation();
+      setTimerFocusMode(false);
     };
   }, []);
 
@@ -833,7 +867,13 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
               timerStatus === 'running'
             }
           >
-            <div className="scramble scramble-large">{scramble}</div>
+            <div
+              ref={scrambleTextRef}
+              className="scramble scramble-large"
+              style={{ fontSize: computeScrambleFontSize(scramble) }}
+            >
+              {scramble}
+            </div>
             <div className="scramble-actions">
               <button
                 type="button"

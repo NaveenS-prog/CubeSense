@@ -391,12 +391,25 @@ body {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 1.15rem;
   font-weight: 500;
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--text-primary);
   letter-spacing: 0.02em;
-  margin-bottom: 0.75rem;
+  margin-bottom: 0.65rem;
   user-select: all;
   font-feature-settings: "tnum" 1;
+  white-space: pre-line;
+  text-wrap: balance;
+}
+
+/* csTimer-style instant focus mode: hide all surrounding chrome with zero layout shift */
+body.timer-focus-mode .timer-toolbar,
+body.timer-focus-mode .timer-top-stack,
+body.timer-focus-mode .timer-footer-hints,
+body.timer-focus-mode .solve-panel,
+body.timer-focus-mode .app-sidebar {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .scramble-actions {
