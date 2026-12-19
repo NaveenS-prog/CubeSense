@@ -89,6 +89,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const holdTimeoutRef = useRef(null);
   const rafRef = useRef(null);
   const timerDigitsRef = useRef(null);
+  const scrambleBlockRef = useRef(null);
   const lastInspectionTextRef = useRef('');
   const scrambleRef = useRef(scramble);
   const activeSolveScrambleRef = useRef(null);
@@ -223,9 +224,10 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       return;
     }
 
-    // Save the scramble being inspected, hide the board via 'inspection' status,
+    // Save the scramble being inspected, hide the board instantly (0ms),
     // and load the next scramble in the background so it is already ready on stop.
     activeSolveScrambleRef.current = scrambleRef.current;
+    scrambleBlockRef.current?.classList.add('scramble-block--hidden');
 
     const startedAt = performance.now();
     inspectionStartRef.current = startedAt;
@@ -275,17 +277,26 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
         const solvedScramble = activeSolveScrambleRef.current || scrambleRef.current;
         activeSolveScrambleRef.current = null;
         stopAnimation();
+        if (timerDigitsRef.current) {
+          timerDigitsRef.current.textContent = 'DNF';
+        }
+        scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
         setInspectionRemaining(0);
         setPenalty('DNF');
         setStatus('stopped');
         playStopSound();
-        recordSolve({
+        const dnfPayload = {
           type: 'solve',
-          event: selectedEvent,
+          event: selectedEventRef.current,
           penalty: 'DNF',
           time: null,
           finalTime: null,
           scramble: solvedScramble,
+        };
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            recordSolveRef.current?.(dnfPayload);
+          }, 0);
         });
         return;
       }
@@ -350,9 +361,10 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       setPenalty(inspectionTime > INSPECTION_LIMIT_MS ? '+2' : null);
     }
 
-    // In no-inspection mode, capture the scramble and preload the next one now
+    // In no-inspection mode, hide the board instantly, capture the scramble, and preload the next one now
     if (!activeSolveScrambleRef.current) {
       activeSolveScrambleRef.current = scrambleRef.current;
+      scrambleBlockRef.current?.classList.add('scramble-block--hidden');
       applyNextScramble(selectedEventRef.current, false);
     }
 
@@ -382,6 +394,12 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       const finalTime = rawTime + (inspectionPenaltyRef.current === '+2' ? 2000 : 0);
 
       stopAnimation();
+      // Update stopped digits and reveal the preloaded scramble synchronously in the exact same frame
+      if (timerDigitsRef.current) {
+        timerDigitsRef.current.textContent = formatTime(rawTime);
+      }
+      scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
+
       setDisplayTime(rawTime);
       setStatus('stopped');
       try {
@@ -393,13 +411,19 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       const solvedScramble = activeSolveScrambleRef.current || scrambleRef.current;
       activeSolveScrambleRef.current = null;
 
-      recordSolveRef.current?.({
+      // Defer stats/history/IndexedDB/Supabase work until after the browser paints the stopped time + scramble
+      const solvePayload = {
         type: 'solve',
         event: selectedEventRef.current,
         penalty: inspectionPenaltyRef.current,
         time: rawTime,
         finalTime,
         scramble: solvedScramble,
+      };
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          recordSolveRef.current?.(solvePayload);
+        }, 0);
       });
     } catch (err) {
       console.error('Error in stopSolve:', err);
@@ -412,6 +436,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     activeSolveScrambleRef.current = null;
     clearHoldTimeout();
     stopAnimation();
+    scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
     setStatus('idle');
     setDisplayTime(0);
     setInspectionElapsed(0);
@@ -431,6 +456,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       setScramble(activeSolveScrambleRef.current);
       activeSolveScrambleRef.current = null;
     }
+    scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
     setDisplayTime(0);
     setInspectionElapsed(0);
     setInspectionRemaining(INSPECTION_LIMIT_MS);
@@ -772,66 +798,69 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
           </div>
         </div>
 
-        {/* Practice Mode Banner */}
-        {practiceCase && (
-          <div className="practice-banner">
-            <div className="practice-info">
-              <span className="practice-tag">Practice Mode</span>
-              <span className="font-semibold text-white">{practiceCase.name}</span>
-              <span className="text-xs text-[var(--text-secondary)] font-mono">({practiceCase.notation})</span>
-            </div>
-            {onExitPractice && (
-              <button type="button" className="practice-exit-btn" onClick={onExitPractice}>
-                <X className="w-3.5 h-3.5 mr-1" /> Exit
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Scramble Display Block (hidden during inspection/hold/ready/running; preloaded in background for instant reveal on stop) */}
-        <div
-          className={`scramble-block ${
-            timerStatus === 'inspection' ||
-            timerStatus === 'holding' ||
-            timerStatus === 'ready' ||
-            timerStatus === 'running'
-              ? 'scramble-block--hidden'
-              : ''
-          }`}
-          aria-hidden={
-            timerStatus === 'inspection' ||
-            timerStatus === 'holding' ||
-            timerStatus === 'ready' ||
-            timerStatus === 'running'
-          }
-        >
-          <div className="scramble scramble-large">{scramble}</div>
-          <div className="scramble-actions">
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={copyScramble}
-              title="Copy scramble"
-            >
-              {copiedScramble ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={resetScramble}
-              disabled={timerStatus === 'running'}
-              title="New scramble"
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Collapsible Scramble Visualizer */}
-          {showVisualizer && scramble && scramble !== GENERATING_SCRAMBLE_TEXT && (
-            <div className="scramble-visualizer-box">
-              <CubeNetVisualizer scramble={scramble} event={selectedEvent} size={200} />
+        {/* Top Stack: Practice Banner + Scramble pinned cleanly to the top */}
+        <div className="timer-top-stack">
+          {practiceCase && (
+            <div className="practice-banner">
+              <div className="practice-info">
+                <span className="practice-tag">Practice Mode</span>
+                <span className="font-semibold text-white">{practiceCase.name}</span>
+                <span className="text-xs text-[var(--text-secondary)] font-mono">({practiceCase.notation})</span>
+              </div>
+              {onExitPractice && (
+                <button type="button" className="practice-exit-btn" onClick={onExitPractice}>
+                  <X className="w-3.5 h-3.5 mr-1" /> Exit
+                </button>
+              )}
             </div>
           )}
+
+          {/* Scramble Display Block (hidden during inspection/hold/ready/running; preloaded in background for instant reveal on stop) */}
+          <div
+            ref={scrambleBlockRef}
+            className={`scramble-block ${
+              timerStatus === 'inspection' ||
+              timerStatus === 'holding' ||
+              timerStatus === 'ready' ||
+              timerStatus === 'running'
+                ? 'scramble-block--hidden'
+                : ''
+            }`}
+            aria-hidden={
+              timerStatus === 'inspection' ||
+              timerStatus === 'holding' ||
+              timerStatus === 'ready' ||
+              timerStatus === 'running'
+            }
+          >
+            <div className="scramble scramble-large">{scramble}</div>
+            <div className="scramble-actions">
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={copyScramble}
+                title="Copy scramble"
+              >
+                {copiedScramble ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={resetScramble}
+                disabled={timerStatus === 'running'}
+                title="New scramble"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Collapsible Scramble Visualizer */}
+            {showVisualizer && scramble && scramble !== GENERATING_SCRAMBLE_TEXT && (
+              <div className="scramble-visualizer-box">
+                <CubeNetVisualizer scramble={scramble} event={selectedEvent} size={200} />
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Center Timer Display */}
