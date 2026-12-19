@@ -1,330 +1,8 @@
 /**
- * WCA Official-Compliant Scramble Generator
- * Powered by JSSS (JavaScript Scramble Suite) via scrambow.
- * 
- * Events supported:
- * - 3x3x3 / 3x3 OH: Official WCA Random State (Kociemba Two-Phase Algorithm, ~21 moves)
- * - 2x2x2: Official WCA Random State (Optimal God's Algorithm, R U F only, 9-11 moves)
- * - 4x4x4: Official WCA scramble (40-44 moves, outer + wide turns Rw, Uw, Fw)
- * - 5x5x5: Official WCA scramble (60 moves, outer + wide turns Rw, Lw, Uw, Dw, Fw, Bw)
- * - Pyraminx: Official WCA Random State (8-11 body moves + 0-4 random tips)
- * - Skewb: Official WCA Random State (11 moves)
- * - Megaminx: Official WCA Pochmann notation (70 moves in 7 lines)
- * - Square-1: Official WCA Random State notation
- * - Clock: Official WCA pins and dials notation
+ * WCA Official-Compliant & csTimer-Grade Scramble Manager
+ * Powered by `cstimer_module` (cs0x7f) running in a dedicated Web Worker
+ * with a pre-warmed per-event queue and localStorage first-paint cache.
  */
-
-import * as scrambowPkg from 'scrambow';
-
-const ScrambowClass =
-  scrambowPkg.Scrambow ||
-  scrambowPkg.default?.Scrambow ||
-  scrambowPkg.default;
-
-let scramblerInstance = null;
-
-function getScrambler() {
-  if (!scramblerInstance && typeof ScrambowClass === 'function') {
-    try {
-      scramblerInstance = new ScrambowClass();
-    } catch (e) {
-      console.warn('Scrambow init failed, falling back to local generator:', e);
-      scramblerInstance = null;
-    }
-  }
-  return scramblerInstance;
-}
-
-// Fallback move tables and axes in case of external bundle failure
-const MOVES_3X3 = ['R', 'L', 'U', 'D', 'F', 'B'];
-const MODIFIERS = ['', "'", '2'];
-const AXIS_3X3 = { R: 0, L: 0, U: 1, D: 1, F: 2, B: 2 };
-
-function generateFallback3x3(length = 21) {
-  const scramble = [];
-  let lastAxis = -1;
-  let secondLastAxis = -1;
-
-  for (let i = 0; i < length; i++) {
-    let face;
-    let axis;
-    do {
-      face = MOVES_3X3[Math.floor(Math.random() * MOVES_3X3.length)];
-      axis = AXIS_3X3[face];
-
-      // No same face or cancelling moves on same axis
-      if (axis === lastAxis) {
-        if (scramble.length > 0 && scramble[scramble.length - 1][0] === face) continue;
-        if (axis === secondLastAxis) continue;
-      }
-      break;
-    } while (true);
-
-    const mod = MODIFIERS[Math.floor(Math.random() * MODIFIERS.length)];
-    scramble.push(face + mod);
-    secondLastAxis = lastAxis;
-    lastAxis = axis;
-  }
-  return scramble.join(' ');
-}
-
-export function generate3x3Scramble(length) {
-  const sb = getScrambler();
-  if (sb) {
-    try {
-      const gen = length ? sb.setType('333').setLength(length) : sb.setType('333');
-      const res = gen.get(1);
-      if (res?.[0]?.scramble_string) {
-        return res[0].scramble_string.trim().replace(/\s+/g, ' ');
-      }
-    } catch (e) {
-      console.warn('Scrambow 3x3 error:', e);
-    }
-  }
-  return generateFallback3x3(length || 21);
-}
-
-export function generate2x2Scramble(length) {
-  const sb = getScrambler();
-  if (sb) {
-    try {
-      const gen = length ? sb.setType('222').setLength(length) : sb.setType('222');
-      const res = gen.get(1);
-      if (res?.[0]?.scramble_string) {
-        return res[0].scramble_string.trim().replace(/\s+/g, ' ');
-      }
-    } catch (e) {
-      console.warn('Scrambow 2x2 error:', e);
-    }
-  }
-  // Fallback 2x2: R, U, F perpendicular turns
-  const moves = ['R', 'U', 'F'];
-  const scramble = [];
-  let last = '';
-  for (let i = 0; i < (length || 10); i++) {
-    let f;
-    do {
-      f = moves[Math.floor(Math.random() * moves.length)];
-    } while (f === last);
-    scramble.push(f + MODIFIERS[Math.floor(Math.random() * MODIFIERS.length)]);
-    last = f;
-  }
-  return scramble.join(' ');
-}
-
-export function generate4x4Scramble(length) {
-  const sb = getScrambler();
-  if (sb) {
-    try {
-      const gen = length ? sb.setType('444').setLength(length) : sb.setType('444');
-      const res = gen.get(1);
-      if (res?.[0]?.scramble_string) {
-        return res[0].scramble_string.trim().replace(/\s+/g, ' ');
-      }
-    } catch (e) {
-      console.warn('Scrambow 4x4 error:', e);
-    }
-  }
-  return generateFallback3x3(42);
-}
-
-export function generate5x5Scramble(length) {
-  const sb = getScrambler();
-  if (sb) {
-    try {
-      const gen = length ? sb.setType('555').setLength(length) : sb.setType('555');
-      const res = gen.get(1);
-      if (res?.[0]?.scramble_string) {
-        return res[0].scramble_string.trim().replace(/\s+/g, ' ');
-      }
-    } catch (e) {
-      console.warn('Scrambow 5x5 error:', e);
-    }
-  }
-  return generateFallback3x3(60);
-}
-
-export function generatePyraminxScramble(length) {
-  const sb = getScrambler();
-  if (sb) {
-    try {
-      const gen = length ? sb.setType('pyram').setLength(length) : sb.setType('pyram');
-      const res = gen.get(1);
-      if (res?.[0]?.scramble_string) {
-        return res[0].scramble_string.trim().replace(/\s+/g, ' ');
-      }
-    } catch (e) {
-      console.warn('Scrambow Pyraminx error:', e);
-    }
-  }
-  return 'U L R B u l r b';
-}
-
-export function generateSkewbScramble(length) {
-  const sb = getScrambler();
-  if (sb) {
-    try {
-      const gen = length ? sb.setType('skewb').setLength(length) : sb.setType('skewb');
-      const res = gen.get(1);
-      if (res?.[0]?.scramble_string) {
-        return res[0].scramble_string.trim().replace(/\s+/g, ' ');
-      }
-    } catch (e) {
-      console.warn('Scrambow Skewb error:', e);
-    }
-  }
-  return 'R L U B R L U B R L U';
-}
-
-export function generateMegaminxScramble() {
-  const sb = getScrambler();
-  if (sb) {
-    try {
-      const res = sb.setType('minx').get(1);
-      if (res?.[0]?.scramble_string) {
-        return res[0].scramble_string.trim();
-      }
-    } catch (e) {
-      console.warn('Scrambow Megaminx error:', e);
-    }
-  }
-  // Pochmann fallback
-  const lines = [];
-  for (let l = 0; l < 7; l++) {
-    const moves = [];
-    for (let p = 0; p < 5; p++) {
-      moves.push(Math.random() < 0.5 ? 'R++' : 'R--', Math.random() < 0.5 ? 'D++' : 'D--');
-    }
-    moves.push(Math.random() < 0.5 ? 'U' : "U'");
-    lines.push(moves.join(' '));
-  }
-  return lines.join('\n');
-}
-
-export function generateSquare1Scramble() {
-  const sb = getScrambler();
-  if (sb) {
-    try {
-      const res = sb.setType('sq1').get(1);
-      if (res?.[0]?.scramble_string) {
-        return res[0].scramble_string.trim();
-      }
-    } catch (e) {
-      console.warn('Scrambow Square-1 error:', e);
-    }
-  }
-  return '(1, 0) / (0, -3) / (-1, 0) /';
-}
-
-export function generateClockScramble() {
-  const sb = getScrambler();
-  if (sb) {
-    try {
-      const res = sb.setType('clock').get(1);
-      if (res?.[0]?.scramble_string) {
-        return res[0].scramble_string.trim();
-      }
-    } catch (e) {
-      console.warn('Scrambow Clock error:', e);
-    }
-  }
-  return 'UR0+ DR0+ DL0+ UL0+';
-}
-
-export function generateScramble(eventOrLength = '3x3', customLength) {
-  if (typeof eventOrLength === 'number') {
-    return generate3x3Scramble(eventOrLength);
-  }
-
-  const ev = String(eventOrLength).toLowerCase().trim();
-
-  switch (ev) {
-    case '2x2':
-    case '222':
-      return generate2x2Scramble(customLength);
-    case '4x4':
-    case '444':
-      return generate4x4Scramble(customLength);
-    case '5x5':
-    case '555':
-      return generate5x5Scramble(customLength);
-    case 'pyra':
-    case 'pyram':
-    case 'pyraminx':
-      return generatePyraminxScramble(customLength);
-    case 'skewb':
-    case 'skb':
-      return generateSkewbScramble(customLength);
-    case 'mega':
-    case 'minx':
-    case 'megaminx':
-      return generateMegaminxScramble();
-    case 'sq1':
-    case 'square1':
-    case 'square-1':
-      return generateSquare1Scramble();
-    case 'clock':
-      return generateClockScramble();
-    case '3x3_oh':
-    case '3oh':
-    case '333':
-    case '3x3':
-    default:
-      return generate3x3Scramble(customLength);
-  }
-}
-
-const QUEUE_TARGET_SIZE = 2;
-const scrambleQueues = new Map();
-const pendingRefills = new Set();
-
-function normalizeQueueEvent(eventId = '3x3') {
-  return String(eventId || '3x3').toLowerCase().trim();
-}
-
-function scheduleIdle(fn) {
-  if (typeof requestIdleCallback === 'function') {
-    requestIdleCallback(fn, { timeout: 250 });
-  } else {
-    setTimeout(fn, 0);
-  }
-}
-
-export function warmScrambleQueue(eventId = '3x3') {
-  const key = normalizeQueueEvent(eventId);
-  let queue = scrambleQueues.get(key);
-  if (!queue) {
-    queue = [];
-    scrambleQueues.set(key, queue);
-  }
-  if (queue.length >= QUEUE_TARGET_SIZE || pendingRefills.has(key)) {
-    return;
-  }
-
-  pendingRefills.add(key);
-  scheduleIdle(() => {
-    pendingRefills.delete(key);
-    let q = scrambleQueues.get(key);
-    if (!q) {
-      q = [];
-      scrambleQueues.set(key, q);
-    }
-    if (q.length < QUEUE_TARGET_SIZE) {
-      q.push(generateScramble(key));
-      if (q.length < QUEUE_TARGET_SIZE) {
-        warmScrambleQueue(key);
-      }
-    }
-  });
-}
-
-export function getQueuedScramble(eventId = '3x3') {
-  const key = normalizeQueueEvent(eventId);
-  const queue = scrambleQueues.get(key);
-  const scramble = queue && queue.length > 0 ? queue.shift() : generateScramble(key);
-  warmScrambleQueue(key);
-  return scramble;
-}
 
 export const CUBE_EVENTS = [
   { id: '3x3', name: '3x3x3' },
@@ -339,9 +17,299 @@ export const CUBE_EVENTS = [
   { id: 'clock', name: 'Clock' },
 ];
 
+export const GENERATING_SCRAMBLE_TEXT = 'Generating scramble...';
+
+function normalizeEventId(eventId = '3x3') {
+  const key = String(eventId || '3x3').toLowerCase().trim();
+  if (key === '333' || key === '3oh') return '3x3';
+  if (key === '222') return '2x2';
+  if (key === '444') return '4x4';
+  if (key === '555') return '5x5';
+  if (key === 'pyram' || key === 'pyraminx') return 'pyra';
+  if (key === 'skb') return 'skewb';
+  if (key === 'minx' || key === 'megaminx') return 'mega';
+  if (key === 'square1' || key === 'square-1') return 'sq1';
+  if (key === 'clock') return 'clock';
+  if (key === '3x3_oh') return '3x3_oh';
+  return CUBE_EVENTS.some((ev) => ev.id === key) ? key : '3x3';
+}
+
+async function generateOfficialScrambleLazy(eventId = '3x3', customLength) {
+  const mod = await import('./scrambleCore.js');
+  return mod.generateOfficialScramble(eventId, customLength);
+}
+
+const CACHE_KEY = 'cubesense-scramble-cache-v1';
+const QUEUE_TARGET_SIZE = 2;
+
+const scrambleQueues = new Map();
+const pendingCount = new Map();
+const waiters = new Map(); // eventKey -> Array<{ resolve, reject }>
+
+let workerInstance = null;
+let workerDisabled = false;
+let reqSeq = 0;
+const inFlightRequests = new Map();
+
+function readCache() {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(CACHE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCacheEntry(eventKey, scramble) {
+  if (!scramble || scramble === GENERATING_SCRAMBLE_TEXT) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const cache = readCache();
+    cache[eventKey] = scramble;
+    localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getQueue(eventKey) {
+  let queue = scrambleQueues.get(eventKey);
+  if (!queue) {
+    queue = [];
+    scrambleQueues.set(eventKey, queue);
+  }
+  return queue;
+}
+
+function notifyWaiters(eventKey, scramble) {
+  const list = waiters.get(eventKey);
+  if (!list || !list.length) return false;
+  const { resolve } = list.shift();
+  if (!list.length) waiters.delete(eventKey);
+  resolve(scramble);
+  return true;
+}
+
+function getWorker() {
+  if (workerDisabled || typeof Worker === 'undefined') return null;
+  if (workerInstance) return workerInstance;
+
+  try {
+    workerInstance = new Worker(
+      new URL('../workers/scrambleWorker.js', import.meta.url),
+      { type: 'module' },
+    );
+
+    workerInstance.onmessage = (event) => {
+      const { id, eventId, scramble, error } = event.data || {};
+      const key = inFlightRequests.get(id) || normalizeEventId(eventId);
+      inFlightRequests.delete(id);
+
+      const count = Math.max(0, (pendingCount.get(key) || 1) - 1);
+      pendingCount.set(key, count);
+
+      if (error || !scramble) {
+        console.warn('Scramble worker error:', error);
+        const list = waiters.get(key);
+        if (list?.length) {
+          generateOfficialScrambleLazy(key)
+            .then((fallback) => {
+              writeCacheEntry(key, fallback);
+              notifyWaiters(key, fallback);
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      // Always keep the latest generated scramble cached for 0ms first paint on reload
+      writeCacheEntry(key, scramble);
+
+      // Deliver directly to a waiting caller if one exists; otherwise enqueue
+      if (!notifyWaiters(key, scramble)) {
+        const q = getQueue(key);
+        if (q.length < QUEUE_TARGET_SIZE) {
+          q.push(scramble);
+        }
+      }
+
+      if (getQueue(key).length < QUEUE_TARGET_SIZE) {
+        warmScrambleQueue(key);
+      }
+    };
+
+    workerInstance.onerror = (err) => {
+      console.warn('Scramble worker failed, falling back to sync generator:', err);
+      workerDisabled = true;
+      workerInstance = null;
+
+      // Flush pending waiters via lazy dynamic import so UI never hangs
+      for (const [key, list] of waiters.entries()) {
+        const pending = list.splice(0, list.length);
+        pending.forEach(({ resolve, reject }) => {
+          generateOfficialScrambleLazy(key)
+            .then((s) => {
+              writeCacheEntry(key, s);
+              resolve(s);
+            })
+            .catch(reject);
+        });
+      }
+      waiters.clear();
+      pendingCount.clear();
+      inFlightRequests.clear();
+    };
+
+    return workerInstance;
+  } catch (err) {
+    console.warn('Unable to create scramble worker, falling back to sync generator:', err);
+    workerDisabled = true;
+    workerInstance = null;
+    return null;
+  }
+}
+
+export function warmScrambleQueue(eventId = '3x3') {
+  const key = normalizeEventId(eventId);
+  const queue = getQueue(key);
+  const inFlight = pendingCount.get(key) || 0;
+  const waiterCount = waiters.get(key)?.length || 0;
+  const needed = QUEUE_TARGET_SIZE + waiterCount - queue.length - inFlight;
+
+  if (needed <= 0) return;
+
+  const worker = getWorker();
+  if (!worker) return;
+
+  const id = ++reqSeq;
+  inFlightRequests.set(id, key);
+  pendingCount.set(key, inFlight + 1);
+  worker.postMessage({ id, eventId: key });
+}
+
+/**
+ * Returns a cached/queued official WCA/csTimer scramble immediately if available,
+ * or null if the worker needs to generate the first one for this event.
+ */
+export function peekOrTakeScramble(eventId = '3x3', useCache = false) {
+  const key = normalizeEventId(eventId);
+  const queue = getQueue(key);
+  if (queue.length > 0) {
+    const scramble = queue.shift();
+    if (queue.length > 0) {
+      writeCacheEntry(key, queue[0]);
+    }
+    warmScrambleQueue(key);
+    return scramble;
+  }
+
+  if (useCache) {
+    const cache = readCache();
+    if (cache[key]) {
+      const cached = cache[key];
+      // Clear consumed cached entry so next reload gets a fresh scramble once warmed
+      try {
+        delete cache[key];
+        localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+      } catch {
+        // ignore
+      }
+      warmScrambleQueue(key);
+      return cached;
+    }
+  }
+
+  warmScrambleQueue(key);
+  return null;
+}
+
+/**
+ * Always resolves to a real official WCA/csTimer scramble (off the main thread via Web Worker).
+ */
+export function requestScramble(eventId = '3x3') {
+  const key = normalizeEventId(eventId);
+  const queue = getQueue(key);
+  if (queue.length > 0) {
+    const scramble = queue.shift();
+    warmScrambleQueue(key);
+    return Promise.resolve(scramble);
+  }
+
+  const worker = getWorker();
+  if (!worker) {
+    return generateOfficialScrambleLazy(key).then((s) => {
+      writeCacheEntry(key, s);
+      return s;
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    const list = waiters.get(key) || [];
+    list.push({ resolve, reject });
+    waiters.set(key, list);
+    warmScrambleQueue(key);
+  });
+}
+
+// Async compatibility helpers (lazy-load engine if called outside Worker)
+export function generate3x3Scramble(length) {
+  return requestScramble('3x3', length);
+}
+
+export function generate2x2Scramble(length) {
+  return requestScramble('2x2', length);
+}
+
+export function generate4x4Scramble(length) {
+  return requestScramble('4x4', length);
+}
+
+export function generate5x5Scramble(length) {
+  return requestScramble('5x5', length);
+}
+
+export function generatePyraminxScramble(length) {
+  return requestScramble('pyra', length);
+}
+
+export function generateSkewbScramble(length) {
+  return requestScramble('skewb', length);
+}
+
+export function generateMegaminxScramble() {
+  return requestScramble('mega');
+}
+
+export function generateSquare1Scramble() {
+  return requestScramble('sq1');
+}
+
+export function generateClockScramble() {
+  return requestScramble('clock');
+}
+
+export function generateScramble(eventOrLength = '3x3', customLength) {
+  if (typeof eventOrLength === 'number') {
+    return generateOfficialScrambleLazy('3x3', eventOrLength);
+  }
+  return generateOfficialScrambleLazy(eventOrLength, customLength);
+}
+
+/**
+ * Synchronous queue pop (returns null if worker hasn't finished yet).
+ */
+export function getQueuedScramble(eventId = '3x3') {
+  return peekOrTakeScramble(eventId, true);
+}
+
 export default {
+  CUBE_EVENTS,
+  GENERATING_SCRAMBLE_TEXT,
   generateScramble,
   getQueuedScramble,
+  peekOrTakeScramble,
+  requestScramble,
   warmScrambleQueue,
   generate3x3Scramble,
   generate2x2Scramble,
@@ -352,5 +320,4 @@ export default {
   generateMegaminxScramble,
   generateSquare1Scramble,
   generateClockScramble,
-  CUBE_EVENTS,
 };

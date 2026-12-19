@@ -15,7 +15,13 @@ import {
   Pencil,
   Trash2,
 } from 'lucide-react';
-import { generateScramble, getQueuedScramble, warmScrambleQueue, CUBE_EVENTS } from '../utils/scramble';
+import {
+  GENERATING_SCRAMBLE_TEXT,
+  peekOrTakeScramble,
+  requestScramble,
+  warmScrambleQueue,
+  CUBE_EVENTS,
+} from '../utils/scramble';
 import { formatTime, computeStats } from '../utils/timerStats';
 import {
   playWarning8s,
@@ -57,7 +63,9 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const [displayTime, setDisplayTime] = useState(0);
   const [selectedEvent, setSelectedEvent] = useState('3x3');
   const [scramble, setScramble] = useState(() =>
-    practiceCase ? practiceCase.setupScramble : generateScramble('3x3')
+    practiceCase
+      ? practiceCase.setupScramble
+      : (peekOrTakeScramble('3x3', true) || GENERATING_SCRAMBLE_TEXT)
   );
 
   // Inspection states
@@ -83,6 +91,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const timerDigitsRef = useRef(null);
   const lastInspectionTextRef = useRef('');
   const scrambleRef = useRef(scramble);
+  const scrambleReqRef = useRef(0);
   const inspectionPenaltyRef = useRef(inspectionPenalty);
   const ignoreNextSpaceUpRef = useRef(false);
   const warned8sRef = useRef(false);
@@ -117,10 +126,39 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     lastPbRef.current = currentStats.pb;
   }, [currentStats.pb]);
 
-  // Warm scramble queue on mount
+  const applyNextScramble = useCallback((event = selectedEventRef.current, useCache = false) => {
+    const reqId = ++scrambleReqRef.current;
+    if (practiceCase) {
+      setScramble(practiceCase.setupScramble);
+      return;
+    }
+
+    const ready = peekOrTakeScramble(event, useCache);
+    if (ready) {
+      setScramble(ready);
+      return;
+    }
+
+    setScramble(GENERATING_SCRAMBLE_TEXT);
+    requestScramble(event)
+      .then((next) => {
+        if (scrambleReqRef.current === reqId && selectedEventRef.current === event) {
+          setScramble(next);
+        }
+      })
+      .catch((err) => {
+        console.warn('Unable to generate scramble:', err);
+      });
+  }, [practiceCase]);
+
+  // Warm scramble queue on mount & populate initial scramble if cache was empty
   useEffect(() => {
-    warmScrambleQueue(selectedEventRef.current);
-  }, []);
+    if (!practiceCase && scrambleRef.current === GENERATING_SCRAMBLE_TEXT) {
+      applyNextScramble(selectedEventRef.current, true);
+    } else {
+      warmScrambleQueue(selectedEventRef.current);
+    }
+  }, [practiceCase, applyNextScramble]);
 
   // Practice mode updates
   useEffect(() => {
@@ -172,13 +210,6 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     }
   };
   recordSolveRef.current = recordSolve;
-
-  const nextScramble = useCallback((event = selectedEvent) => {
-    if (practiceCase) {
-      return practiceCase.setupScramble;
-    }
-    return getQueuedScramble(event);
-  }, [selectedEvent, practiceCase]);
 
   // 1. Start Inspection (or direct hold if inspection disabled)
   const startInspection = () => {
@@ -248,8 +279,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
           finalTime: null,
           scramble: scrambleRef.current,
         });
-        setScramble(nextScramble());
-        warmScrambleQueue(selectedEventRef.current);
+        applyNextScramble(selectedEventRef.current, false);
         return;
       }
 
@@ -355,8 +385,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
         finalTime,
         scramble: scrambleRef.current,
       });
-      setScramble(nextScramble());
-      warmScrambleQueue(selectedEventRef.current);
+      applyNextScramble(selectedEventRef.current, false);
     } catch (err) {
       console.error('Error in stopSolve:', err);
       setStatus('stopped');
@@ -372,7 +401,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     setInspectionElapsed(0);
     setInspectionRemaining(INSPECTION_LIMIT_MS);
     setPenalty(null);
-    setScramble(nextScramble());
+    applyNextScramble(selectedEventRef.current, false);
   };
   resetScrambleRef.current = resetScramble;
 
@@ -404,7 +433,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     switchOrCreateEventSession(ev, evObj?.name || ev);
     selectedEventRef.current = ev;
     setSelectedEvent(ev);
-    setScramble(getQueuedScramble(ev));
+    applyNextScramble(ev, true);
   };
 
   const toggleSound = () => {
@@ -510,9 +539,9 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     if (!practiceCase && activeSession?.event && activeSession.event !== selectedEventRef.current) {
       selectedEventRef.current = activeSession.event;
       setSelectedEvent(activeSession.event);
-      setScramble(getQueuedScramble(activeSession.event));
+      applyNextScramble(activeSession.event, true);
     }
-  }, [activeSession?.id, activeSession?.event, practiceCase]);
+  }, [activeSession?.id, activeSession?.event, practiceCase, applyNextScramble]);
 
   const startRenamingSession = () => {
     setRenameValue(activeSession?.name || '');
@@ -760,7 +789,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
           </div>
 
           {/* Collapsible Scramble Visualizer */}
-          {showVisualizer && (
+          {showVisualizer && scramble && scramble !== GENERATING_SCRAMBLE_TEXT && (
             <div className="scramble-visualizer-box">
               <CubeNetVisualizer scramble={scramble} event={selectedEvent} size={200} />
             </div>
