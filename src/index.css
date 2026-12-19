@@ -359,6 +359,12 @@ body {
   padding: 1.25rem 1.5rem 0.85rem;
 }
 
+.scramble-block--hidden {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .scramble-large {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 1.15rem;

@@ -91,6 +91,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const timerDigitsRef = useRef(null);
   const lastInspectionTextRef = useRef('');
   const scrambleRef = useRef(scramble);
+  const activeSolveScrambleRef = useRef(null);
   const scrambleReqRef = useRef(0);
   const inspectionPenaltyRef = useRef(inspectionPenalty);
   const ignoreNextSpaceUpRef = useRef(false);
@@ -222,6 +223,10 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       return;
     }
 
+    // Save the scramble being inspected, hide the board via 'inspection' status,
+    // and load the next scramble in the background so it is already ready on stop.
+    activeSolveScrambleRef.current = scrambleRef.current;
+
     const startedAt = performance.now();
     inspectionStartRef.current = startedAt;
     warned8sRef.current = false;
@@ -232,6 +237,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     setInspectionRemaining(INSPECTION_LIMIT_MS);
     setDisplayTime(0);
     setStatus('inspection');
+    applyNextScramble(selectedEventRef.current, false);
 
     const tickInspection = () => {
       const elapsed = performance.now() - inspectionStartRef.current;
@@ -266,6 +272,8 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       }
 
       if (elapsed >= INSPECTION_DNF_MS) {
+        const solvedScramble = activeSolveScrambleRef.current || scrambleRef.current;
+        activeSolveScrambleRef.current = null;
         stopAnimation();
         setInspectionRemaining(0);
         setPenalty('DNF');
@@ -277,9 +285,8 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
           penalty: 'DNF',
           time: null,
           finalTime: null,
-          scramble: scrambleRef.current,
+          scramble: solvedScramble,
         });
-        applyNextScramble(selectedEventRef.current, false);
         return;
       }
 
@@ -343,6 +350,12 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       setPenalty(inspectionTime > INSPECTION_LIMIT_MS ? '+2' : null);
     }
 
+    // In no-inspection mode, capture the scramble and preload the next one now
+    if (!activeSolveScrambleRef.current) {
+      activeSolveScrambleRef.current = scrambleRef.current;
+      applyNextScramble(selectedEventRef.current, false);
+    }
+
     solveStartRef.current = performance.now();
     setDisplayTime(0);
     setStatus('running');
@@ -377,15 +390,17 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
         console.warn('Stop sound error:', e);
       }
 
+      const solvedScramble = activeSolveScrambleRef.current || scrambleRef.current;
+      activeSolveScrambleRef.current = null;
+
       recordSolveRef.current?.({
         type: 'solve',
         event: selectedEventRef.current,
         penalty: inspectionPenaltyRef.current,
         time: rawTime,
         finalTime,
-        scramble: scrambleRef.current,
+        scramble: solvedScramble,
       });
-      applyNextScramble(selectedEventRef.current, false);
     } catch (err) {
       console.error('Error in stopSolve:', err);
       setStatus('stopped');
@@ -394,6 +409,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   stopSolveRef.current = stopSolve;
 
   const resetScramble = () => {
+    activeSolveScrambleRef.current = null;
     clearHoldTimeout();
     stopAnimation();
     setStatus('idle');
@@ -409,6 +425,12 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     if (timerStatusRef.current === 'idle') return;
     clearHoldTimeout();
     stopAnimation();
+    if (activeSolveScrambleRef.current) {
+      // Cancel any in-flight preload and restore the scramble being inspected
+      scrambleReqRef.current++;
+      setScramble(activeSolveScrambleRef.current);
+      activeSolveScrambleRef.current = null;
+    }
     setDisplayTime(0);
     setInspectionElapsed(0);
     setInspectionRemaining(INSPECTION_LIMIT_MS);
@@ -430,6 +452,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const handleEventChange = (e) => {
     const ev = e.target.value;
     const evObj = CUBE_EVENTS.find((item) => item.id === ev);
+    activeSolveScrambleRef.current = null;
     switchOrCreateEventSession(ev, evObj?.name || ev);
     selectedEventRef.current = ev;
     setSelectedEvent(ev);
@@ -765,8 +788,23 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
           </div>
         )}
 
-        {/* Scramble Display Block */}
-        <div className="scramble-block">
+        {/* Scramble Display Block (hidden during inspection/hold/ready/running; preloaded in background for instant reveal on stop) */}
+        <div
+          className={`scramble-block ${
+            timerStatus === 'inspection' ||
+            timerStatus === 'holding' ||
+            timerStatus === 'ready' ||
+            timerStatus === 'running'
+              ? 'scramble-block--hidden'
+              : ''
+          }`}
+          aria-hidden={
+            timerStatus === 'inspection' ||
+            timerStatus === 'holding' ||
+            timerStatus === 'ready' ||
+            timerStatus === 'running'
+          }
+        >
           <div className="scramble scramble-large">{scramble}</div>
           <div className="scramble-actions">
             <button
