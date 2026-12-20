@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
 import { computeStats, formatSolveDisplay, formatTime } from '../../utils/timerStats';
 import SolveDetailModal from './SolveDetailModal';
@@ -14,7 +15,7 @@ function StatCell({ label, value, subValue, highlight }) {
   );
 }
 
-const INITIAL_VISIBLE_SOLVES = 150;
+const INITIAL_VISIBLE_SOLVES = 60;
 
 function SolveHistoryPanel({ solves = [], onDelete, onApplyPenalty, onLoadScramble, onClearSession }) {
   const safeSolves = useMemo(() => (Array.isArray(solves) ? solves.filter(Boolean) : []), [solves]);
@@ -178,11 +179,11 @@ function SolveHistoryPanel({ solves = [], onDelete, onApplyPenalty, onLoadScramb
         <StatCell label="Current Ao12" value={formatStat(stats.ao12)} subValue={stats.bestAo12 ? `Best: ${formatStat(stats.bestAo12)}` : null} />
         <StatCell label="Current Ao50" value={formatStat(stats.ao50)} subValue={stats.bestAo50 ? `Best: ${formatStat(stats.bestAo50)}` : null} />
         <StatCell label="Current Ao100" value={formatStat(stats.ao100)} subValue={stats.bestAo100 ? `Best: ${formatStat(stats.bestAo100)}` : null} />
-        <StatCell label="Consistency (σ)" value={formatStat(stats.stdDev)} />
+        <StatCell label={<>Consistency (<span className="normal-case">σ</span>)</>} value={formatStat(stats.stdDev)} />
       </div>
 
-      {/* Solve Details Modal */}
-      {selectedSolve && (
+      {/* Solve Details Modal (portaled to body so panel containment never clips fixed positioning) */}
+      {selectedSolve && createPortal(
         <SolveDetailModal
           solve={selectedSolve}
           solveIndex={selectedSolveIndex}
@@ -191,7 +192,8 @@ function SolveHistoryPanel({ solves = [], onDelete, onApplyPenalty, onLoadScramb
           onApplyPenalty={onApplyPenalty}
           onDelete={onDelete}
           onLoadScramble={onLoadScramble}
-        />
+        />,
+        document.body,
       )}
     </aside>
   );

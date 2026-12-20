@@ -48,10 +48,25 @@ function computeScrambleFontSize(text) {
   return `${rem.toFixed(2)}rem`;
 }
 
-// Mirrors csTimer's ui.setAutoShow: synchronously hides/shows chrome during inspection & solving with zero layout shift
+const CHROME_PANEL_SELECTOR = '.timer-top-stack, .timer-footer-hints, .timer-visualizer-dock, .solve-panel, .app-sidebar';
+
+// Compositor-only focus mode: toggle .timer-chrome-hidden directly on the chrome panels
+// (non-inherited opacity, zero body invalidation, zero layout/paint on 1500+ solve rows)
 function setTimerFocusMode(active) {
   if (typeof document === 'undefined') return;
-  document.body.classList.toggle('timer-focus-mode', Boolean(active));
+  const shouldHide = Boolean(active);
+  const panels = document.querySelectorAll(CHROME_PANEL_SELECTOR);
+  for (let i = 0; i < panels.length; i++) {
+    panels[i].classList.toggle('timer-chrome-hidden', shouldHide);
+  }
+}
+
+function timerStatusToClass(status) {
+  if (status === 'holding') return 'holding';
+  if (status === 'ready') return 'ready';
+  if (status === 'running') return 'running';
+  if (status === 'inspection') return 'inspection';
+  return 'stopped';
 }
 
 function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
@@ -113,6 +128,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const warned8sRef = useRef(false);
   const warned12sRef = useRef(false);
   const lastPbRef = useRef(null);
+  const stateSyncTokenRef = useRef(0);
 
   const selectedEventRef = useRef(selectedEvent);
   useEffect(() => { selectedEventRef.current = selectedEvent; }, [selectedEvent]);
@@ -147,6 +163,8 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     }
     lastPbRef.current = best;
   }, [solves]);
+
+  // Note: cleanup of .timer-chrome-hidden happens on unmount in the keyboard effect below
 
   const writeScrambleDom = useCallback((text) => {
     scrambleRef.current = text;
@@ -211,6 +229,14 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
     rafRef.current = null;
   };
 
+  const writeTimerDigitsDom = (status, text) => {
+    if (!timerDigitsRef.current) return;
+    if (text !== undefined) {
+      timerDigitsRef.current.textContent = text;
+    }
+    timerDigitsRef.current.className = `timer-display-large timer-digits ${timerStatusToClass(status)}`;
+  };
+
   const setStatus = (status) => {
     timerStatusRef.current = status;
     setTimerStatus(status);
@@ -256,23 +282,32 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       return;
     }
 
-    // Save the scramble being inspected, hide all chrome synchronously (exact csTimer focus mode),
+    // Save the scramble being inspected, hide all chrome synchronously (compositor-only opacity),
     // and load the next scramble directly into the hidden DOM so it is already ready on stop.
+    stateSyncTokenRef.current++;
     activeSolveScrambleRef.current = scrambleRef.current;
     scrambleBlockRef.current?.classList.add('scramble-block--hidden');
     setTimerFocusMode(true);
+    writeTimerDigitsDom('inspection', '15');
 
     const startedAt = performance.now();
     inspectionStartRef.current = startedAt;
     warned8sRef.current = false;
     warned12sRef.current = false;
     lastInspectionTextRef.current = '15';
-    setPenalty(null);
-    setInspectionElapsed(0);
-    setInspectionRemaining(INSPECTION_LIMIT_MS);
-    setDisplayTime(0);
-    setStatus('inspection');
+    timerStatusRef.current = 'inspection';
+    inspectionPenaltyRef.current = null;
     applyNextScramble(selectedEventRef.current, false);
+
+    const token = stateSyncTokenRef.current;
+    requestAnimationFrame(() => {
+      if (stateSyncTokenRef.current !== token) return;
+      setInspectionPenalty(null);
+      setInspectionElapsed(0);
+      setInspectionRemaining(INSPECTION_LIMIT_MS);
+      setDisplayTime(0);
+      setTimerStatus('inspection');
+    });
 
     const tickInspection = () => {
       const elapsed = performance.now() - inspectionStartRef.current;
@@ -310,9 +345,8 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
         const solvedScramble = activeSolveScrambleRef.current || scrambleRef.current;
         activeSolveScrambleRef.current = null;
         stopAnimation();
-        if (timerDigitsRef.current) {
-          timerDigitsRef.current.textContent = 'DNF';
-        }
+        stateSyncTokenRef.current++;
+        writeTimerDigitsDom('stopped', 'DNF');
         scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
         setTimerFocusMode(false);
         setInspectionRemaining(0);
@@ -353,18 +387,19 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       setInspectionRemaining(Math.max(0, INSPECTION_LIMIT_MS - elapsed));
     }
 
+    stateSyncTokenRef.current++;
     clearHoldTimeout();
-    setStatus('holding');
+    timerStatusRef.current = 'holding';
+    writeTimerDigitsDom('holding');
 
     holdTimeoutRef.current = setTimeout(() => {
       if (timerStatusRef.current === 'holding') {
         if (useInspection && inspectionStartRef.current > 0) {
           const elapsed = performance.now() - inspectionStartRef.current;
-          setInspectionElapsed(elapsed);
-          setInspectionRemaining(Math.max(0, INSPECTION_LIMIT_MS - elapsed));
-          setPenalty(elapsed > INSPECTION_LIMIT_MS ? '+2' : null);
+          inspectionPenaltyRef.current = elapsed > INSPECTION_LIMIT_MS ? '+2' : null;
         }
-        setStatus('ready');
+        timerStatusRef.current = 'ready';
+        writeTimerDigitsDom('ready');
         playReadySound();
       }
     }, HOLD_TO_START_MS);
@@ -374,12 +409,9 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   const abortHoldToStart = () => {
     clearHoldTimeout();
     if (timerStatusRef.current === 'holding') {
-      if (useInspection && inspectionStartRef.current > 0) {
-        const elapsed = performance.now() - inspectionStartRef.current;
-        setInspectionElapsed(elapsed);
-        setInspectionRemaining(Math.max(0, INSPECTION_LIMIT_MS - elapsed));
-      }
-      setStatus(useInspection && inspectionStartRef.current > 0 ? 'inspection' : 'idle');
+      const nextStatus = useInspection && inspectionStartRef.current > 0 ? 'inspection' : 'idle';
+      timerStatusRef.current = nextStatus;
+      writeTimerDigitsDom(nextStatus);
     }
   };
   abortHoldToStartRef.current = abortHoldToStart;
@@ -392,7 +424,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
 
     if (useInspection && inspectionStartRef.current > 0) {
       const inspectionTime = performance.now() - inspectionStartRef.current;
-      setPenalty(inspectionTime > INSPECTION_LIMIT_MS ? '+2' : null);
+      inspectionPenaltyRef.current = inspectionTime > INSPECTION_LIMIT_MS ? '+2' : null;
     }
 
     // In no-inspection mode, hide all chrome synchronously, capture the scramble, and preload the next one now
@@ -403,10 +435,13 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       applyNextScramble(selectedEventRef.current, false);
     }
 
+    stateSyncTokenRef.current++;
     solveStartRef.current = performance.now();
-    setDisplayTime(0);
-    setStatus('running');
-    playStartSound();
+    timerStatusRef.current = 'running';
+    writeTimerDigitsDom('running', '0.00');
+    setTimeout(() => {
+      try { playStartSound(); } catch { /* ignore */ }
+    }, 0);
 
     const tickSolve = () => {
       const elapsed = performance.now() - solveStartRef.current;
@@ -429,37 +464,47 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       const finalTime = rawTime + (inspectionPenaltyRef.current === '+2' ? 2000 : 0);
 
       stopAnimation();
-      // Update stopped digits and reveal the preloaded scramble synchronously in the exact same frame
-      if (timerDigitsRef.current) {
-        timerDigitsRef.current.textContent = formatTime(rawTime);
-      }
+      // Zero React work inside keydown: update digits, color, scramble visibility, and chrome synchronously
+      // in DOM (<0.5ms, matching csTimer), then sync React state & persist solve after paint.
+      stateSyncTokenRef.current++;
+      const token = stateSyncTokenRef.current;
+      timerStatusRef.current = 'stopped';
+      writeTimerDigitsDom('stopped', formatTime(rawTime));
       scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
       setTimerFocusMode(false);
 
-      setDisplayTime(rawTime);
-      setStatus('stopped');
-      try {
-        playStopSound();
-      } catch (e) {
-        console.warn('Stop sound error:', e);
-      }
-
+      const penaltySnapshot = inspectionPenaltyRef.current;
       const solvedScramble = activeSolveScrambleRef.current || scrambleRef.current;
       activeSolveScrambleRef.current = null;
 
-      // Defer stats/history/IndexedDB/Supabase work until after the browser paints the stopped time + scramble
+      setTimeout(() => {
+        try {
+          playStopSound();
+        } catch (e) {
+          console.warn('Stop sound error:', e);
+        }
+      }, 0);
+
+      // Flush React state after frame 1 paints; persist solve & update history after frame 2
       const solvePayload = {
         type: 'solve',
         event: selectedEventRef.current,
-        penalty: inspectionPenaltyRef.current,
+        penalty: penaltySnapshot,
         time: rawTime,
         finalTime,
         scramble: solvedScramble,
       };
       requestAnimationFrame(() => {
-        setTimeout(() => {
-          recordSolveRef.current?.(solvePayload);
-        }, 0);
+        if (stateSyncTokenRef.current === token && timerStatusRef.current === 'stopped') {
+          setInspectionPenalty(penaltySnapshot);
+          setDisplayTime(rawTime);
+          setTimerStatus('stopped');
+        }
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            recordSolveRef.current?.(solvePayload);
+          }, 0);
+        });
       });
     } catch (err) {
       console.error('Error in stopSolve:', err);
@@ -469,9 +514,11 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   stopSolveRef.current = stopSolve;
 
   const resetScramble = () => {
+    stateSyncTokenRef.current++;
     activeSolveScrambleRef.current = null;
     clearHoldTimeout();
     stopAnimation();
+    writeTimerDigitsDom('idle', '0.00');
     scrambleBlockRef.current?.classList.remove('scramble-block--hidden');
     setTimerFocusMode(false);
     setStatus('idle');
@@ -485,8 +532,10 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
 
   const hardStop = () => {
     if (timerStatusRef.current === 'idle') return;
+    stateSyncTokenRef.current++;
     clearHoldTimeout();
     stopAnimation();
+    writeTimerDigitsDom('idle', '0.00');
     if (activeSolveScrambleRef.current) {
       // Cancel any in-flight preload and restore the scramble being inspected
       scrambleReqRef.current++;
@@ -680,6 +729,11 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       : 'stopped';
 
 
+  const handleLoadScramble = useCallback((scrambleToLoad) => {
+    writeScrambleDom(scrambleToLoad);
+    setScramble(scrambleToLoad);
+  }, [writeScrambleDom]);
+
   const warningText =
     inspectionElapsed >= 12000
       ? '12 seconds!'
@@ -690,156 +744,155 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   return (
     <div className={`timer-layout ${isFullscreen ? 'fullscreen-mode' : ''}`}>
       <div className="timer-main">
-        {/* Top Toolbar */}
-        <div className="timer-toolbar">
-          <select
-            className="toolbar-select"
-            value={selectedEvent}
-            onChange={handleEventChange}
-            disabled={timerStatus === 'running' || practiceCase !== null}
-          >
-            {CUBE_EVENTS.map((ev) => (
-              <option key={ev.id} value={ev.id}>{ev.name}</option>
-            ))}
-          </select>
-
-          <div className="session-controls">
-            {isRenamingSession ? (
-              <>
-                <input
-                  type="text"
-                  className="toolbar-select session-rename-input"
-                  value={renameValue}
-                  onChange={(e) => setRenameValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitRenameSession();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      cancelRenameSession();
-                    }
-                  }}
-                  aria-label="Session name"
-                  autoFocus
-                />
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={commitRenameSession}
-                  title="Save session name"
-                >
-                  <Check className="w-4 h-4 text-emerald-400" />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={cancelRenameSession}
-                  title="Cancel rename"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </>
-            ) : (
-              <>
-                <select
-                  className="toolbar-select session-select"
-                  value={activeSessionId || ''}
-                  onChange={(e) => switchSession(e.target.value)}
-                  disabled={timerStatus === 'running'}
-                >
-                  {sessions.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={startRenamingSession}
-                  disabled={timerStatus === 'running'}
-                  title="Rename session"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  onClick={handleDeleteSession}
-                  disabled={timerStatus === 'running'}
-                  title="Delete session"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="toolbar-btn"
-              onClick={() => createSession(selectedEvent)}
-              disabled={timerStatus === 'running'}
+        {/* Top Stack: Toolbar + Practice Banner + Scramble pinned cleanly to the top (zero overlap) */}
+        <div className="timer-top-stack">
+          <div className="timer-toolbar">
+            <select
+              className="toolbar-select"
+              value={selectedEvent}
+              onChange={handleEventChange}
+              disabled={timerStatus === 'running' || practiceCase !== null}
             >
-              + Session
-            </button>
+              {CUBE_EVENTS.map((ev) => (
+                <option key={ev.id} value={ev.id}>{ev.name}</option>
+              ))}
+            </select>
 
-            {onOpenAuth && (
+            <div className="session-controls">
+              {isRenamingSession ? (
+                <>
+                  <input
+                    type="text"
+                    className="toolbar-select session-rename-input"
+                    value={renameValue}
+                    onChange={(e) => setRenameValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitRenameSession();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        cancelRenameSession();
+                      }
+                    }}
+                    aria-label="Session name"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={commitRenameSession}
+                    title="Save session name"
+                  >
+                    <Check className="w-4 h-4 text-emerald-400" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={cancelRenameSession}
+                    title="Cancel rename"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <select
+                    className="toolbar-select session-select"
+                    value={activeSessionId || ''}
+                    onChange={(e) => switchSession(e.target.value)}
+                    disabled={timerStatus === 'running'}
+                  >
+                    {sessions.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={startRenamingSession}
+                    disabled={timerStatus === 'running'}
+                    title="Rename session"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn danger"
+                    onClick={handleDeleteSession}
+                    disabled={timerStatus === 'running'}
+                    title="Delete session"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
               <button
                 type="button"
-                className={`toolbar-btn flex items-center gap-1.5 ${
-                  session?.user
-                    ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
-                    : 'text-[var(--text-secondary)] hover:text-white'
-                }`}
-                onClick={onOpenAuth}
-                title={
-                  session?.user
-                    ? `Cloud Sync Active (${session.user.email})`
-                    : 'Sign In to sync solves with Supabase cloud'
-                }
+                className="toolbar-btn"
+                onClick={() => createSession(selectedEvent)}
+                disabled={timerStatus === 'running'}
               >
-                <Cloud
-                  className={`w-3.5 h-3.5 ${
-                    session?.user ? 'text-emerald-400' : 'text-[var(--text-muted)]'
-                  }`}
-                />
-                <span className="text-[11px] font-medium hidden sm:inline">
-                  {session?.user ? 'Synced' : 'Cloud Sync'}
-                </span>
+                + Session
               </button>
-            )}
+
+              {onOpenAuth && (
+                <button
+                  type="button"
+                  className={`toolbar-btn flex items-center gap-1.5 ${
+                    session?.user
+                      ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
+                      : 'text-[var(--text-secondary)] hover:text-white'
+                  }`}
+                  onClick={onOpenAuth}
+                  title={
+                    session?.user
+                      ? `Cloud Sync Active (${session.user.email})`
+                      : 'Sign In to sync solves with Supabase cloud'
+                  }
+                >
+                  <Cloud
+                    className={`w-3.5 h-3.5 ${
+                      session?.user ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+                    }`}
+                  />
+                  <span className="text-[11px] font-medium hidden xl:inline">
+                    {session?.user ? 'Synced' : 'Cloud Sync'}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 ml-auto">
+              <button
+                type="button"
+                className={`icon-btn ${soundActive ? 'active' : ''}`}
+                onClick={toggleSound}
+                title={soundActive ? 'Mute sound effects' : 'Enable sound effects'}
+              >
+                {soundActive ? <Volume2 className="w-4 h-4 text-white" /> : <VolumeX className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                className={`icon-btn ${showVisualizer ? 'active' : ''}`}
+                onClick={() => setShowVisualizer((v) => !v)}
+                title="Toggle Scramble Visualizer (2D Net / 3D Orbit)"
+              >
+                {showVisualizer ? <EyeOff className="w-4 h-4 text-white" /> : <Eye className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={toggleFullscreen}
+                title="Toggle Fullscreen"
+              >
+                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 ml-auto">
-            <button
-              type="button"
-              className={`icon-btn ${soundActive ? 'active' : ''}`}
-              onClick={toggleSound}
-              title={soundActive ? 'Mute sound effects' : 'Enable sound effects'}
-            >
-              {soundActive ? <Volume2 className="w-4 h-4 text-white" /> : <VolumeX className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              className={`icon-btn ${showVisualizer ? 'active' : ''}`}
-              onClick={() => setShowVisualizer((v) => !v)}
-              title="Toggle Scramble Visualizer (2D Net / 3D Orbit)"
-            >
-              {showVisualizer ? <EyeOff className="w-4 h-4 text-white" /> : <Eye className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={toggleFullscreen}
-              title="Toggle Fullscreen"
-            >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-            </button>
-          </div>
-        </div>
-
-        {/* Top Stack: Practice Banner + Scramble pinned cleanly to the top */}
-        <div className="timer-top-stack">
           {practiceCase && (
             <div className="practice-banner">
               <div className="practice-info">
@@ -900,14 +953,15 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
               </button>
             </div>
 
-            {/* Collapsible Scramble Visualizer */}
-            {showVisualizer && scramble && scramble !== GENERATING_SCRAMBLE_TEXT && (
-              <div className="scramble-visualizer-box">
-                <CubeNetVisualizer scramble={scramble} event={selectedEvent} size={200} />
-              </div>
-            )}
           </div>
         </div>
+
+        {/* Docked Scramble Visualizer (bottom-right so it never covers centered timer digits) */}
+        {showVisualizer && scramble && scramble !== GENERATING_SCRAMBLE_TEXT && (
+          <div className="timer-visualizer-dock">
+            <CubeNetVisualizer scramble={scramble} event={selectedEvent} size={140} />
+          </div>
+        )}
 
         {/* Center Timer Display */}
         <div className="timer-center">
@@ -940,7 +994,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
         solves={solves}
         onDelete={deleteSolve}
         onApplyPenalty={updatePenalty}
-        onLoadScramble={(scrambleToLoad) => setScramble(scrambleToLoad)}
+        onLoadScramble={handleLoadScramble}
         onClearSession={clearCurrentSession}
       />
     </div>

@@ -4,7 +4,15 @@
  */
 
 let audioCtx = null;
-let soundEnabled = true;
+let soundEnabled = (() => {
+  try {
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('cubesense-sound-enabled') : null;
+    if (stored !== null) return stored === 'true';
+  } catch {
+    // fallback
+  }
+  return true;
+})();
 
 export function setSoundEnabled(enabled) {
   soundEnabled = Boolean(enabled);
@@ -16,13 +24,7 @@ export function setSoundEnabled(enabled) {
 }
 
 export function isSoundEnabled() {
-  try {
-    const stored = localStorage.getItem('cubesense-sound-enabled');
-    if (stored !== null) return stored === 'true';
-  } catch {
-    // fallback
-  }
-  return true;
+  return soundEnabled;
 }
 
 function getAudioContext() {

@@ -1011,19 +1011,19 @@ export function useTimerSessions(authSession) {
       sessionId: currentSessionId,
     };
 
-    setSolves((prev) => {
-      const next = [recordWithMeta, ...prev];
-      persistLocal(
-        currentSessions,
-        currentSessionId,
-        {
-          ...(solvesBySessionRef.current || {}),
-          [currentSessionId]: next,
-        },
-        { changedSessionId: currentSessionId },
-      );
-      return next;
-    });
+    const prevForSession = solvesBySessionRef.current?.[currentSessionId] || [];
+    const nextLocal = [recordWithMeta, ...prevForSession];
+    const nextRefMap = {
+      ...(solvesBySessionRef.current || {}),
+      [currentSessionId]: nextLocal,
+    };
+    solvesBySessionRef.current = nextRefMap;
+    setSolves(nextLocal);
+    setTimeout(() => {
+      persistLocal(currentSessions, currentSessionId, solvesBySessionRef.current, {
+        changedSessionId: currentSessionId,
+      });
+    }, 0);
 
     if (!isSupabaseConfigured || !userId) {
       return recordWithMeta;

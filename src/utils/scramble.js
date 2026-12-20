@@ -310,9 +310,14 @@ export function getQueuedScramble(eventId = '3x3') {
   return peekOrTakeScramble(eventId, true);
 }
 
-// Start warming the default 3x3 Web Worker queue immediately at module load
+// Start warming the default 3x3 Web Worker queue immediately at module load,
+// then gently pre-warm 2x2 and 4x4 in idle time (matching csTimer's background cache strategy).
 if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
-  setTimeout(() => warmScrambleQueue('3x3'), 0);
+  setTimeout(() => {
+    warmScrambleQueue('3x3');
+    setTimeout(() => warmScrambleQueue('2x2'), 1500);
+    setTimeout(() => warmScrambleQueue('4x4'), 3000);
+  }, 0);
 }
 
 export default {
