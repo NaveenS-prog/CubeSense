@@ -179,7 +179,6 @@ function SolveHistoryPanel({ solves = [], onDelete, onApplyPenalty, onLoadScramb
         <StatCell label="Current Ao12" value={formatStat(stats.ao12)} subValue={stats.bestAo12 ? `Best: ${formatStat(stats.bestAo12)}` : null} />
         <StatCell label="Current Ao50" value={formatStat(stats.ao50)} subValue={stats.bestAo50 ? `Best: ${formatStat(stats.bestAo50)}` : null} />
         <StatCell label="Current Ao100" value={formatStat(stats.ao100)} subValue={stats.bestAo100 ? `Best: ${formatStat(stats.bestAo100)}` : null} />
-        <StatCell label={<>Consistency (<span className="normal-case">σ</span>)</>} value={formatStat(stats.stdDev)} />
       </div>
 
       {/* Solve Details Modal (portaled to body so panel containment never clips fixed positioning) */}
