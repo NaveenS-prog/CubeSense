@@ -22,7 +22,7 @@ import {
   warmScrambleQueue,
   CUBE_EVENTS,
 } from '../utils/scramble';
-import { formatTime, computeStats } from '../utils/timerStats';
+import { formatTime } from '../utils/timerStats';
 import {
   playWarning8s,
   playWarning12s,
@@ -136,11 +136,17 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
   useEffect(() => { scrambleRef.current = scramble; }, [scramble]);
   useEffect(() => { inspectionPenaltyRef.current = inspectionPenalty; }, [inspectionPenalty]);
 
-  // Keep track of PB for sound celebration
-  const currentStats = React.useMemo(() => computeStats(solves), [solves]);
+  // Track PB cheaply in O(N) instead of running full computeStats (Ao5/Ao12/Ao50/Ao100/StdDev)
   useEffect(() => {
-    lastPbRef.current = currentStats.pb;
-  }, [currentStats.pb]);
+    let best = null;
+    for (let i = 0; i < solves.length; i++) {
+      const s = solves[i];
+      if (s && s.penalty !== 'DNF' && Number.isFinite(s.finalTime)) {
+        if (best === null || s.finalTime < best) best = s.finalTime;
+      }
+    }
+    lastPbRef.current = best;
+  }, [solves]);
 
   const writeScrambleDom = useCallback((text) => {
     scrambleRef.current = text;
@@ -657,7 +663,7 @@ function SmartTimer({ session, practiceCase, onExitPractice, onOpenAuth }) {
       if (inspectionPenalty === '+2') return '+2';
       return `${Math.ceil(inspectionRemaining / 1000)}`;
     }
-    if (timerStatus === 'stopped' && solves?.[0]?.penalty === 'DNF') return 'DNF';
+    if (timerStatus === 'stopped' && inspectionPenalty === 'DNF') return 'DNF';
     if (timerStatus === 'idle') return '0.00';
     return formatTime(displayTime);
   };

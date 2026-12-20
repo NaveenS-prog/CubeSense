@@ -14,11 +14,17 @@ function StatCell({ label, value, subValue, highlight }) {
   );
 }
 
+const INITIAL_VISIBLE_SOLVES = 150;
+
 function SolveHistoryPanel({ solves = [], onDelete, onApplyPenalty, onLoadScramble, onClearSession }) {
   const safeSolves = useMemo(() => (Array.isArray(solves) ? solves.filter(Boolean) : []), [solves]);
   const [selectedSolveIndex, setSelectedSolveIndex] = useState(null);
   const [showExportMenu, setShowExportMenu] = useState(false);
-  const [showChart, setShowChart] = useState(true);
+  const [showAllRows, setShowAllRows] = useState(false);
+  const visibleSolves = useMemo(
+    () => (showAllRows || safeSolves.length <= INITIAL_VISIBLE_SOLVES ? safeSolves : safeSolves.slice(0, INITIAL_VISIBLE_SOLVES)),
+    [safeSolves, showAllRows],
+  );
 
   const stats = useMemo(() => computeStats(safeSolves), [safeSolves]);
 
@@ -116,7 +122,7 @@ function SolveHistoryPanel({ solves = [], onDelete, onApplyPenalty, onLoadScramb
             <p className="text-xs text-[var(--text-muted)] mt-1">Press Spacebar to begin.</p>
           </div>
         ) : (
-          safeSolves.map((record, index) => {
+          visibleSolves.map((record, index) => {
             const solveNumber = safeSolves.length - index;
             const isDnf = record?.penalty === 'DNF';
             const isPlus2 = record?.penalty === '+2';
@@ -152,6 +158,15 @@ function SolveHistoryPanel({ solves = [], onDelete, onApplyPenalty, onLoadScramb
               </div>
             );
           })
+        )}
+        {!showAllRows && safeSolves.length > INITIAL_VISIBLE_SOLVES && (
+          <button
+            type="button"
+            className="w-full py-2 text-xs text-[var(--text-secondary)] hover:text-white border-t border-[var(--border-subtle)]"
+            onClick={() => setShowAllRows(true)}
+          >
+            Show all {safeSolves.length} solves
+          </button>
         )}
       </div>
 

@@ -80,15 +80,75 @@ export function averageOf(records, count) {
   return calculateTrimmedAverage(chunk);
 }
 
+function lowerBound(arr, target) {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Computes the best WCA trimmed average of size `count` across chronological solves
+ * using an incremental sorted sliding window (O(N * K) instead of O(N * K log K)).
+ */
 function computeBestAverage(chronological, count) {
-  if (chronological.length < count) return null;
+  if (chronological.length < count || count < 3) return null;
+
+  const trimCount = Math.ceil(count * 0.05);
+  const windowSize = count - trimCount * 2;
+  if (windowSize <= 0) return null;
+
+  const sorted = [];
+  let dnfCount = 0;
   let best = null;
-  for (let i = 0; i <= chronological.length - count; i++) {
-    const val = calculateTrimmedAverage(chronological.slice(i, i + count));
-    if (typeof val === 'number' && (best === null || val < best)) {
-      best = val;
+
+  for (let i = 0; i < chronological.length; i++) {
+    const addSolve = chronological[i];
+    const addVal = !addSolve || addSolve.penalty === 'DNF' || !Number.isFinite(addSolve.finalTime)
+      ? null
+      : addSolve.finalTime;
+
+    if (addVal === null) {
+      dnfCount++;
+    } else {
+      sorted.splice(lowerBound(sorted, addVal), 0, addVal);
+    }
+
+    if (i >= count) {
+      const remSolve = chronological[i - count];
+      const remVal = !remSolve || remSolve.penalty === 'DNF' || !Number.isFinite(remSolve.finalTime)
+        ? null
+        : remSolve.finalTime;
+      if (remVal === null) {
+        dnfCount--;
+      } else {
+        const idx = lowerBound(sorted, remVal);
+        if (idx < sorted.length && sorted[idx] === remVal) {
+          sorted.splice(idx, 1);
+        }
+      }
+    }
+
+    if (i >= count - 1 && dnfCount <= trimCount && sorted.length > 0) {
+      const upperTrim = trimCount - dnfCount;
+      const end = sorted.length - upperTrim;
+      if (end > trimCount) {
+        let sum = 0;
+        for (let j = trimCount; j < end; j++) {
+          sum += sorted[j];
+        }
+        const avg = sum / (end - trimCount);
+        if (best === null || avg < best) {
+          best = avg;
+        }
+      }
     }
   }
+
   return best;
 }
 

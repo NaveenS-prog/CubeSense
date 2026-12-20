@@ -40,7 +40,7 @@ async function generateOfficialScrambleLazy(eventId = '3x3', customLength) {
 }
 
 const CACHE_KEY = 'cubesense-scramble-cache-v1';
-const QUEUE_TARGET_SIZE = 2;
+const QUEUE_TARGET_SIZE = 4;
 
 const scrambleQueues = new Map();
 const pendingCount = new Map();
@@ -63,13 +63,20 @@ function readCache() {
 
 function writeCacheEntry(eventKey, scramble) {
   if (!scramble || scramble === GENERATING_SCRAMBLE_TEXT) return;
-  try {
-    if (typeof localStorage === 'undefined') return;
-    const cache = readCache();
-    cache[eventKey] = scramble;
-    localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // Ignore storage quota errors
+  const run = () => {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const cache = readCache();
+      cache[eventKey] = scramble;
+      localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(run, { timeout: 250 });
+  } else {
+    setTimeout(run, 0);
   }
 }
 
@@ -301,6 +308,11 @@ export function generateScramble(eventOrLength = '3x3', customLength) {
  */
 export function getQueuedScramble(eventId = '3x3') {
   return peekOrTakeScramble(eventId, true);
+}
+
+// Start warming the default 3x3 Web Worker queue immediately at module load
+if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
+  setTimeout(() => warmScrambleQueue('3x3'), 0);
 }
 
 export default {

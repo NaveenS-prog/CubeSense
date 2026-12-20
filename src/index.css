@@ -402,6 +402,15 @@ body {
 }
 
 /* csTimer-style instant focus mode: hide all surrounding chrome with zero layout shift */
+.timer-toolbar,
+.timer-top-stack,
+.timer-footer-hints,
+.solve-panel,
+.app-sidebar {
+  contain: layout style;
+  will-change: opacity;
+}
+
 body.timer-focus-mode .timer-toolbar,
 body.timer-focus-mode .timer-top-stack,
 body.timer-focus-mode .timer-footer-hints,
